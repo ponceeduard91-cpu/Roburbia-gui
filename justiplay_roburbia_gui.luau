@@ -1,6 +1,6 @@
 --!nonstrict
 --[[
-	Roburbia · Hub propio en español  (v4, independiente)
+	Roburbia · Hub propio en español  (v5, independiente, con datos reales del juego)
 	------------------------------------------------------------
 	Este script YA NO carga JustiPlay ni depende de él.
 	Ventana con la misma forma: barra lateral oscura con pestañas,
@@ -382,6 +382,8 @@ local S = {
 	AutoPaint = false, AutoSell = false, AutoNanny = false,
 	AntiFaint = false, AutoRecover = false, KeepMoving = true,
 	NannyBudget = 500,
+	AutoTrash = false, AutoVacuum = false, AutoLaundry = false,
+	AutoGym = false, AutoPizza = false, Spy = false,
 	WalkSpeed = false, Speed = 32,
 	Jump = false, JumpPower = 80,
 	Fly = false, FlySpeed = 50,
@@ -589,8 +591,10 @@ local pageMove = createPage("Movimiento", "➤")
 local pageVisuals = createPage("Visuales", "◉")
 local pageTravel = createPage("Viaje", "◎")
 local pageAuto = createPage("Auto extra", "✦")
+local pageHome = createPage("Casa y más", "⌂")
 local pageSession = createPage("Sesión", "☰")
 local pageDiag = createPage("Diagnóstico", "⌕")
+local pageSpy = createPage("Espía de remotos", "◎")
 
 -- Información / cargador
 addCard(pageInfo, "Roburbia, tu hub en español",
@@ -729,6 +733,42 @@ addToggle(pageMarket, "AutoSell", "Venta automática", "Vender lo que lleves en 
 addButton(pageMarket, "Ir a la zona de trabajo", function()
 	goToStation({ "market", "mercado", "store", "tienda" }, "Mercado")
 end)
+-- Relojes de turno exactos (del diagnóstico de Dany, 2026-12-28)
+local function startShift(folderName, label)
+	local root = getRoot()
+	local folder = workspace:FindFirstChild(folderName)
+	local prompt = folder and folder:FindFirstChild("TimeClockPrompt")
+	prompt = prompt and prompt:FindFirstChildOfClass("ProximityPrompt")
+	if not root or not prompt or not prompt.Parent:IsA("BasePart") then
+		setStatus("No encontré el reloj de turno de " .. label .. " en este servidor.",
+			Color3.fromRGB(255, 200, 120))
+		return
+	end
+	local pos = prompt.Parent.Position
+	root.CFrame = CFrame.lookAt(pos + Vector3.new(0, 3, 6), pos)
+	task.wait(0.4)
+	if type(fireproximityprompt) == "function" then
+		pcall(fireproximityprompt, prompt)
+	else
+		pcall(function()
+			prompt:InputHoldBegin()
+			task.wait((prompt.HoldDuration or 0) + 0.15)
+			prompt:InputHoldEnd()
+		end)
+	end
+	setStatus("Turno iniciado en " .. label .. ". Activa su automático en esta pestaña.",
+		Color3.fromRGB(130, 255, 170))
+end
+addButton(pageDiner, "Iniciar turno (Main Street Diner)", function()
+	startShift("DinerJob", "el restaurante")
+end)
+addButton(pageMarket, "Iniciar turno (Main Street Market)", function()
+	startShift("MarketJob", "el mercado")
+end)
+addButton(pageFlorist, "Iniciar turno (The Glasshouse)", function()
+	startShift("FloristJob", "la floristería")
+end)
+
 jobPage(pagePainting, "Pintura",
 	"Trabajos de pintar: busca lienzos y encargos de pintura y los activa.",
 	"AutoPaint", "Pintura automática", "Lienzos y encargos de pintura.",
@@ -1046,6 +1086,11 @@ local AUTO_KEYWORDS = {
 	AutoPaint = { "paint", "canvas", "pintar", "lienzo" },
 	AutoSell = { "sell", "vender", "venta" },
 	AutoNanny = { "nanny", "baby", "toddler", "niñera", "bebe", "niño" },
+	AutoTrash = { "trash", "garbage", "basura", "tirar" },
+	AutoVacuum = { "vacuum", "mop", "aspirar", "trapear" },
+	AutoLaundry = { "laundry", "wash", "iron", "lavar", "planchar" },
+	AutoGym = { "gym", "workout", "exercise", "gimnasio", "ejercicio" },
+	AutoPizza = { "pizza", "bakery", "bread", "panaderia", "pan" },
 	AutoClaim = { "claim", "daily", "gift", "reward", "bonus", "reclamar", "regalo" },
 	AutoBills = { "bill", "pay", "cuenta", "pagar" },
 	AutoGarden = { "harvest", "water", "plant", "till", "cosechar", "regar", "plantar" },
@@ -1109,6 +1154,16 @@ task.spawn(function()
 		end
 	end
 end)
+
+--// Casa y más (sistemas reales vistos en el diagnóstico) -------------------
+addCard(pageHome, "Casa y más",
+	"Sistemas que sí existen en Roburbia según tu diagnóstico: basura, aspiradora, "
+	.. "lavandería/planchado, gimnasio y pizza. Buscan su prompt y lo activan.")
+addToggle(pageHome, "AutoTrash", "Auto basura", "Sacar y tirar la basura de casa.")
+addToggle(pageHome, "AutoVacuum", "Auto aspiradora", "Aspirar y trapear pisos.")
+addToggle(pageHome, "AutoLaundry", "Auto lavandería", "Lavar, secar y planchar ropa.")
+addToggle(pageHome, "AutoGym", "Auto gimnasio", "Ejercicios del gimnasio Ironleaf.")
+addToggle(pageHome, "AutoPizza", "Auto pizza y panadería", "Pedidos de pizza y mostrador de panadería.")
 
 --// Extras: sesión -----------------------------------------------------------
 local telemetryCard = addCard(pageSession, "Telemetría", "Buscando datos…")
@@ -1235,14 +1290,62 @@ local function buildDump()
 	end
 	table.insert(lines, "Total prompts mostrados: " .. promptCount)
 	table.insert(lines, "")
-	table.insert(lines, "-- Valores del jugador --")
-	for _, obj in ipairs(LocalPlayer:GetDescendants()) do
-		if obj:IsA("ValueBase") then
-			table.insert(lines, obj.ClassName .. "  " .. obj:GetFullName() .. " = " .. tostring(obj.Value))
+	table.insert(lines, "-- Valores del jugador (sin ruido de GUI) --")
+	local leaderstats = LocalPlayer:FindFirstChild("leaderstats")
+	if leaderstats then
+		for _, obj in ipairs(leaderstats:GetDescendants()) do
+			if obj:IsA("ValueBase") then
+				table.insert(lines, obj.ClassName .. "  " .. obj:GetFullName() .. " = " .. tostring(obj.Value))
+			end
 		end
 	end
 	for name, value in pairs(LocalPlayer:GetAttributes()) do
-		table.insert(lines, "Attribute  " .. name .. " = " .. tostring(value))
+		table.insert(lines, "PlayerAttribute  " .. name .. " = " .. tostring(value))
+	end
+	local char = LocalPlayer.Character
+	if char then
+		for name, value in pairs(char:GetAttributes()) do
+			table.insert(lines, "CharAttribute  " .. name .. " = " .. tostring(value))
+		end
+	end
+	table.insert(lines, "")
+	table.insert(lines, "-- Mochila y herramientas --")
+	local backpack = LocalPlayer:FindFirstChild("Backpack")
+	if backpack then
+		for _, tool in ipairs(backpack:GetChildren()) do
+			table.insert(lines, tool.ClassName .. "  " .. tool.Name)
+		end
+	end
+	if char then
+		for _, tool in ipairs(char:GetChildren()) do
+			if tool:IsA("Tool") then table.insert(lines, "Equipada  " .. tool.Name) end
+		end
+	end
+	table.insert(lines, "")
+	table.insert(lines, "-- ClickDetectors (workspace) --")
+	local clickCount = 0
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("ClickDetector") then
+			clickCount += 1
+			table.insert(lines, "Click  " .. obj:GetFullName())
+			if clickCount >= 200 then break end
+		end
+	end
+	table.insert(lines, "Total ClickDetectors mostrados: " .. clickCount)
+	table.insert(lines, "")
+	table.insert(lines, "-- Botones visibles de la GUI del juego --")
+	local seenButtons = {}
+	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+	if playerGui then
+		for _, obj in ipairs(playerGui:GetDescendants()) do
+			if (obj:IsA("TextButton") or obj:IsA("TextLabel")) and obj.Visible
+				and obj.Text and obj.Text ~= "" and #obj.Text < 80 then
+				if not seenButtons[obj.Text] then
+					seenButtons[obj.Text] = true
+					table.insert(lines, "GUI  " .. obj.Text)
+				end
+			end
+		end
 	end
 	table.insert(lines, "")
 	table.insert(lines, "-- Workspace (primer nivel) --")
@@ -1285,6 +1388,93 @@ addButton(pageDiag, "Ver resumen rápido aquí", function()
 		diagLabel.Text = string.format("PlaceId %s · %d remotos · %d prompts en este servidor.",
 			tostring(game.PlaceId), remotes, prompts)
 	end
+end)
+
+--// Espía de remotos ---------------------------------------------------------
+-- Registra cada FireServer/InvokeServer que TU cliente manda mientras está
+-- activo. Sirve para capturar los argumentos exactos de cada trabajo:
+-- actívalo, haz la acción a mano una vez, copia el registro y pásalo.
+local spyLog = {}
+local function serializeArg(value, depth)
+	depth = depth or 0
+	local kind = typeof(value)
+	if kind == "string" then return string.format("%q", value) end
+	if kind == "number" or kind == "boolean" then return tostring(value) end
+	if kind == "Instance" then return "<" .. value:GetFullName() .. ">" end
+	if kind == "table" and depth < 2 then
+		local parts = {}
+		for k, v in pairs(value) do
+			table.insert(parts, tostring(k) .. "=" .. serializeArg(v, depth + 1))
+			if #parts >= 12 then break end
+		end
+		return "{" .. table.concat(parts, ", ") .. "}"
+	end
+	return "<" .. kind .. " " .. tostring(value) .. ">"
+end
+
+local spyHooked = false
+local function hookSpy()
+	if spyHooked then return true end
+	if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+		return false
+	end
+	local oldNamecall
+	local handler = function(self, ...)
+		local method = getnamecallmethod()
+		if S.Spy and (method == "FireServer" or method == "InvokeServer")
+			and typeof(self) == "Instance"
+			and (self:IsA("RemoteEvent") or self:IsA("RemoteFunction")) then
+			local args = { ... }
+			local parts = {}
+			for i = 1, select("#", ...) do
+				parts[i] = serializeArg(args[i])
+			end
+			table.insert(spyLog, string.format("%s  %s(%s)",
+				self:GetFullName(), method, table.concat(parts, ", ")))
+			if #spyLog > 500 then table.remove(spyLog, 1) end
+		end
+		return oldNamecall(self, ...)
+	end
+	if type(newcclosure) == "function" then handler = newcclosure(handler) end
+	oldNamecall = hookmetamethod(game, "__namecall", handler)
+	spyHooked = true
+	return true
+end
+
+local spyCard = addCard(pageSpy, "Espía de remotos",
+	"1) Activa el espía.  2) Haz a mano UNA acción de un trabajo (iniciar turno, "
+	.. "cocinar un pedido, entregar un paquete…).  3) Copia el registro y pégamelo. "
+	.. "Con eso dejo ese trabajo automático por remoto exacto, sin prompts.")
+local spyLabel = nil
+for _, obj in ipairs(spyCard:GetChildren()) do
+	if obj:IsA("TextLabel") and obj.LayoutOrder == 2 then spyLabel = obj end
+end
+addToggle(pageSpy, "Spy", "Espiar remotos", "Registra lo que tu cliente manda al servidor.", function(on)
+	if on and not hookSpy() then
+		if spyLabel then
+			spyLabel.Text = "Tu executor no soporta hookmetamethod, así que el espía no puede engancharse."
+		end
+		setStatus("El espía no está soportado en este executor.", Color3.fromRGB(255, 120, 120))
+	elseif on then
+		setStatus("Espía activo. Haz una acción del trabajo a mano.", Color3.fromRGB(130, 255, 170))
+	end
+end)
+addButton(pageSpy, "Copiar registro del espía", function()
+	if #spyLog == 0 then
+		if spyLabel then spyLabel.Text = "Registro vacío: activa el espía y haz una acción primero." end
+		return
+	end
+	local text = "== ROBURBIA REMOTE SPY ==\n" .. table.concat(spyLog, "\n")
+	if type(setclipboard) == "function" then setclipboard(text) end
+	if type(writefile) == "function" then writefile("roburbia_spy.txt", text) end
+	if spyLabel then
+		spyLabel.Text = "Registro copiado: " .. #spyLog .. " llamadas. Pégamelo en el chat."
+	end
+	setStatus("Registro del espía copiado (" .. #spyLog .. " llamadas).", Color3.fromRGB(130, 255, 170))
+end)
+addButton(pageSpy, "Limpiar registro", function()
+	table.clear(spyLog)
+	if spyLabel then spyLabel.Text = "Registro limpio. Activa el espía y haz una acción." end
 end)
 
 -- Antidesmayo / recuperación
