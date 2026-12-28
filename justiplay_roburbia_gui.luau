@@ -1,6 +1,6 @@
 --!nonstrict
 --[[
-	Roburbia · Hub propio en español  (v5, independiente, con datos reales del juego)
+	Roburbia · Hub propio en español  (v6, independiente, espía seguro)
 	------------------------------------------------------------
 	Este script YA NO carga JustiPlay ni depende de él.
 	Ventana con la misma forma: barra lateral oscura con pestañas,
@@ -1413,30 +1413,59 @@ local function serializeArg(value, depth)
 end
 
 local spyHooked = false
+local function logRemoteCall(self, method, ...)
+	local args = { ... }
+	local parts = {}
+	for i = 1, select("#", ...) do
+		parts[i] = serializeArg(args[i])
+	end
+	table.insert(spyLog, string.format("%s  %s(%s)",
+		self:GetFullName(), method, table.concat(parts, ", ")))
+	if #spyLog > 500 then table.remove(spyLog, 1) end
+end
+
+-- Método seguro: se engancha SOLO FireServer/InvokeServer de los remotos,
+-- nunca __namecall (eso rompía las interacciones en algunos executors).
+-- El registro va en pcall: si algo falla al anotar, la llamada del juego
+-- sigue pasando intacta.
 local function hookSpy()
 	if spyHooked then return true end
-	if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
-		return false
+	if type(hookfunction) ~= "function" then return false end
+	local rs = game:GetService("ReplicatedStorage")
+	local sampleEvent, sampleFunction
+	for _, obj in ipairs(rs:GetDescendants()) do
+		if not sampleEvent and obj:IsA("RemoteEvent") then sampleEvent = obj end
+		if not sampleFunction and obj:IsA("RemoteFunction") then sampleFunction = obj end
+		if sampleEvent and sampleFunction then break end
 	end
-	local oldNamecall
-	local handler = function(self, ...)
-		local method = getnamecallmethod()
-		if S.Spy and (method == "FireServer" or method == "InvokeServer")
-			and typeof(self) == "Instance"
-			and (self:IsA("RemoteEvent") or self:IsA("RemoteFunction")) then
-			local args = { ... }
-			local parts = {}
-			for i = 1, select("#", ...) do
-				parts[i] = serializeArg(args[i])
+	if not sampleEvent and not sampleFunction then return false end
+
+	if sampleEvent then
+		local originalFire = sampleEvent.FireServer
+		local wrapper = function(self, ...)
+			if S.Spy and typeof(self) == "Instance" and self:IsA("RemoteEvent") then
+				if not (type(checkcaller) == "function" and checkcaller()) then
+					pcall(logRemoteCall, self, "FireServer", ...)
+				end
 			end
-			table.insert(spyLog, string.format("%s  %s(%s)",
-				self:GetFullName(), method, table.concat(parts, ", ")))
-			if #spyLog > 500 then table.remove(spyLog, 1) end
+			return originalFire(self, ...)
 		end
-		return oldNamecall(self, ...)
+		if type(newcclosure) == "function" then wrapper = newcclosure(wrapper) end
+		hookfunction(originalFire, wrapper)
 	end
-	if type(newcclosure) == "function" then handler = newcclosure(handler) end
-	oldNamecall = hookmetamethod(game, "__namecall", handler)
+	if sampleFunction then
+		local originalInvoke = sampleFunction.InvokeServer
+		local wrapper = function(self, ...)
+			if S.Spy and typeof(self) == "Instance" and self:IsA("RemoteFunction") then
+				if not (type(checkcaller) == "function" and checkcaller()) then
+					pcall(logRemoteCall, self, "InvokeServer", ...)
+				end
+			end
+			return originalInvoke(self, ...)
+		end
+		if type(newcclosure) == "function" then wrapper = newcclosure(wrapper) end
+		hookfunction(originalInvoke, wrapper)
+	end
 	spyHooked = true
 	return true
 end
@@ -1452,11 +1481,15 @@ end
 addToggle(pageSpy, "Spy", "Espiar remotos", "Registra lo que tu cliente manda al servidor.", function(on)
 	if on and not hookSpy() then
 		if spyLabel then
-			spyLabel.Text = "Tu executor no soporta hookmetamethod, así que el espía no puede engancharse."
+			spyLabel.Text = "Tu executor no soporta hookfunction, así que el espía no puede engancharse."
 		end
 		setStatus("El espía no está soportado en este executor.", Color3.fromRGB(255, 120, 120))
 	elseif on then
-		setStatus("Espía activo. Haz una acción del trabajo a mano.", Color3.fromRGB(130, 255, 170))
+		setStatus("Espía activo. Me minimizo para no taparte el juego: haz una acción del trabajo a mano y luego toca el círculo R para copiar el registro.",
+			Color3.fromRGB(130, 255, 170))
+		task.delay(0.8, function()
+			if gui.Parent then minimize() end
+		end)
 	end
 end)
 addButton(pageSpy, "Copiar registro del espía", function()
