@@ -1,6 +1,6 @@
 --!nonstrict
 --[[
-	Roburbia · Hub propio en español  (v7, independiente, telemetría real)
+	Roburbia · Hub propio en español  (v10, independiente, exportar registro)
 	------------------------------------------------------------
 	Este script YA NO carga JustiPlay ni depende de él.
 	Ventana con la misma forma: barra lateral oscura con pestañas,
@@ -215,7 +215,7 @@ create("TextLabel", {
 	Size = UDim2.new(1, -20, 0, 18),
 	Position = UDim2.fromOffset(18, 42),
 	BackgroundTransparency = 1,
-	Text = "tu hub en español",
+	Text = "tu hub en español · v10",
 	Font = Enum.Font.Gotham,
 	TextSize = 12,
 	TextColor3 = CONFIG.Muted,
@@ -383,7 +383,7 @@ local S = {
 	AntiFaint = false, AutoRecover = false, KeepMoving = true,
 	NannyBudget = 500,
 	AutoTrash = false, AutoVacuum = false, AutoLaundry = false,
-	AutoGym = false, AutoPizza = false, Spy = false,
+	AutoGym = false, AutoPizza = false, Spy = false, SpyJobsOnly = true,
 	WalkSpeed = false, Speed = 32,
 	Jump = false, JumpPower = 80,
 	Fly = false, FlySpeed = 50,
@@ -1413,15 +1413,40 @@ local function serializeArg(value, depth)
 end
 
 local spyHooked = false
+local SPY_JOB_SYSTEMS = {
+	"FloristJob", "DinerJob", "MarketJob", "ToyWorkshop", "FishingSystem",
+	"PaintingSystem", "EconomySystem", "NannySystem", "DaycareSystem",
+	"GardenSystem", "TrashSystem", "VacuumSystem", "LaundrySystem",
+	"IroningSystem", "HomeMop", "CookingSystem", "PizzaSystem",
+	"BakeryCounter", "GymSystem", "IronleafGym", "StarterGift",
+	"CommunityGift", "NeedsPass", "InventorySystem", "LifeSystem",
+}
 local function logRemoteCall(self, method, ...)
+	local fullName = self:GetFullName()
+	if S.SpyJobsOnly then
+		local relevant = false
+		for _, system in ipairs(SPY_JOB_SYSTEMS) do
+			if string.find(fullName, system, 1, true) then
+				relevant = true
+				break
+			end
+		end
+		if not relevant then return end
+	end
 	local args = { ... }
 	local parts = {}
 	for i = 1, select("#", ...) do
 		parts[i] = serializeArg(args[i])
 	end
-	table.insert(spyLog, string.format("%s  %s(%s)",
-		self:GetFullName(), method, table.concat(parts, ", ")))
-	if #spyLog > 500 then table.remove(spyLog, 1) end
+	local line = string.format("%s  %s(%s)", fullName, method, table.concat(parts, ", "))
+	-- Un auto-farm repite la misma llamada: se agrupa con contador
+	local last = spyLog[#spyLog]
+	if last and last.line == line then
+		last.count += 1
+	else
+		table.insert(spyLog, { line = line, count = 1 })
+		if #spyLog > 500 then table.remove(spyLog, 1) end
+	end
 end
 
 -- Método seguro: se engancha SOLO FireServer/InvokeServer de los remotos,
@@ -1444,9 +1469,9 @@ local function hookSpy()
 		local originalFire = sampleEvent.FireServer
 		local wrapper = function(self, ...)
 			if S.Spy and typeof(self) == "Instance" and self:IsA("RemoteEvent") then
-				if not (type(checkcaller) == "function" and checkcaller()) then
-					pcall(logRemoteCall, self, "FireServer", ...)
-				end
+				-- Sin filtro checkcaller: también captura lo que manda
+				-- otro script funcional mientras trabaja.
+				pcall(logRemoteCall, self, "FireServer", ...)
 			end
 			return originalFire(self, ...)
 		end
@@ -1457,9 +1482,7 @@ local function hookSpy()
 		local originalInvoke = sampleFunction.InvokeServer
 		local wrapper = function(self, ...)
 			if S.Spy and typeof(self) == "Instance" and self:IsA("RemoteFunction") then
-				if not (type(checkcaller) == "function" and checkcaller()) then
-					pcall(logRemoteCall, self, "InvokeServer", ...)
-				end
+				pcall(logRemoteCall, self, "InvokeServer", ...)
 			end
 			return originalInvoke(self, ...)
 		end
@@ -1471,13 +1494,58 @@ local function hookSpy()
 end
 
 local spyCard = addCard(pageSpy, "Espía de remotos",
-	"1) Activa el espía.  2) Haz a mano UNA acción de un trabajo (iniciar turno, "
-	.. "cocinar un pedido, entregar un paquete…).  3) Copia el registro y pégamelo. "
-	.. "Con eso dejo ese trabajo automático por remoto exacto, sin prompts.")
+	"Truco bueno: ejecuta también el script funcional. 1) Activa el espía aquí. "
+	.. "2) En el otro script activa UN solo auto (ej. limpiar en el mercado) y déjalo "
+	.. "trabajar 20-30 segundos. 3) Apaga ese auto, copia el registro y pégamelo. "
+	.. "Así capturo exactamente qué manda mientras trabaja y te lo implemento aquí.")
 local spyLabel = nil
 for _, obj in ipairs(spyCard:GetChildren()) do
 	if obj:IsA("TextLabel") and obj.LayoutOrder == 2 then spyLabel = obj end
 end
+
+-- Registro visible en pantalla: si el portapapeles falla, se puede
+-- leer o capturar en foto directamente desde aquí.
+local spyBox = create("TextBox", {
+	LayoutOrder = nextOrder(pageSpy),
+	Size = UDim2.new(1, 0, 0, 190),
+	BackgroundColor3 = CONFIG.Card,
+	BorderSizePixel = 0,
+	Text = "Registro vacío. Activa Espiar remotos y deja trabajar al otro script.",
+	TextColor3 = CONFIG.Text,
+	Font = Enum.Font.Code,
+	TextSize = 11,
+	TextWrapped = true,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextYAlignment = Enum.TextYAlignment.Top,
+	ClearTextOnFocus = false,
+	TextEditable = false,
+}, pageSpy)
+corner(spyBox, 12)
+create("UIPadding", {
+	PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
+	PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+}, spyBox)
+
+local function spyText()
+	if #spyLog == 0 then
+		return "Registro vacío. Activa Espiar remotos y deja trabajar al otro script."
+	end
+	local lines = { "== ROBURBIA REMOTE SPY ==" }
+	for _, entry in ipairs(spyLog) do
+		if entry.count > 1 then
+			table.insert(lines, entry.line .. "  x" .. entry.count)
+		else
+			table.insert(lines, entry.line)
+		end
+	end
+	return table.concat(lines, "\n")
+end
+task.spawn(function()
+	while gui.Parent do
+		if pageSpy.Visible then spyBox.Text = spyText() end
+		task.wait(1)
+	end
+end)
 addToggle(pageSpy, "Spy", "Espiar remotos", "Registra lo que tu cliente manda al servidor.", function(on)
 	if on and not hookSpy() then
 		if spyLabel then
@@ -1492,12 +1560,15 @@ addToggle(pageSpy, "Spy", "Espiar remotos", "Registra lo que tu cliente manda al
 		end)
 	end
 end)
+addToggle(pageSpy, "SpyJobsOnly", "Solo remotos de trabajos",
+	"Apágalo si quieres grabar absolutamente todo lo que se manda.")
 addButton(pageSpy, "Copiar registro del espía", function()
 	if #spyLog == 0 then
 		if spyLabel then spyLabel.Text = "Registro vacío: activa el espía y haz una acción primero." end
 		return
 	end
-	local text = "== ROBURBIA REMOTE SPY ==\n" .. table.concat(spyLog, "\n")
+	local text = spyText()
+	spyBox.Text = text
 	if type(setclipboard) == "function" then setclipboard(text) end
 	if type(writefile) == "function" then writefile("roburbia_spy.txt", text) end
 	if spyLabel then
@@ -1505,9 +1576,63 @@ addButton(pageSpy, "Copiar registro del espía", function()
 	end
 	setStatus("Registro del espía copiado (" .. #spyLog .. " llamadas).", Color3.fromRGB(130, 255, 170))
 end)
+addButton(pageSpy, "Exportar registro (crear enlace)", function()
+	if #spyLog == 0 then
+		if spyLabel then spyLabel.Text = "Registro vacío: activa el espía y deja trabajar al otro script primero." end
+		return
+	end
+	local text = spyText()
+	if type(writefile) == "function" then
+		pcall(writefile, "roburbia_spy.txt", text)
+	end
+	local httpRequest = request or http_request
+		or (syn and syn.request) or (fluxus and fluxus.request)
+	if type(httpRequest) ~= "function" then
+		if spyLabel then
+			spyLabel.Text = "Tu executor no tiene request para subirlo. "
+				.. "Quedó guardado como roburbia_spy.txt y visible en la caja de arriba."
+		end
+		spyBox.Text = text
+		return
+	end
+	if spyLabel then spyLabel.Text = "Subiendo registro…" end
+	task.spawn(function()
+		local body = "content=" .. HttpService:UrlEncode(text)
+			.. "&format=url&expiry_days=1"
+		local ok, response = pcall(httpRequest, {
+			Url = "https://dpaste.org/api/",
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/x-www-form-urlencoded" },
+			Body = body,
+		})
+		local link = nil
+		if ok and type(response) == "table" and type(response.Body) == "string" then
+			link = string.match(response.Body, "https?://%S+")
+		end
+		if link then
+			if type(setclipboard) == "function" then pcall(setclipboard, link) end
+			spyBox.Text = "Enlace del registro (copiado, pégalo en el chat):\n" .. link
+				.. "\n\n" .. text
+			if spyLabel then
+				spyLabel.Text = "¡Exportado! Enlace copiado: pégamelo en el chat. "
+					.. "El enlace vence en 1 día y solo lo ve quien tenga el enlace."
+			end
+			setStatus("Registro exportado. Pégame el enlace en el chat.",
+				Color3.fromRGB(130, 255, 170))
+		else
+			spyBox.Text = text
+			if spyLabel then
+				spyLabel.Text = "No se pudo subir (sin conexión o servicio caído). "
+					.. "El registro quedó en la caja de arriba y en roburbia_spy.txt."
+			end
+			setStatus("No se pudo exportar el registro.", Color3.fromRGB(255, 120, 120))
+		end
+	end)
+end)
 addButton(pageSpy, "Limpiar registro", function()
 	table.clear(spyLog)
-	if spyLabel then spyLabel.Text = "Registro limpio. Activa el espía y haz una acción." end
+	spyBox.Text = spyText()
+	if spyLabel then spyLabel.Text = "Registro limpio. Activa el espía y deja trabajar al otro script." end
 end)
 
 -- Antidesmayo / recuperación
