@@ -1,6 +1,6 @@
 --!nonstrict
 --[[
-	Roburbia · Hub propio en español  (v6, independiente, espía seguro)
+	Roburbia · Hub propio en español  (v7, independiente, telemetría real)
 	------------------------------------------------------------
 	Este script YA NO carga JustiPlay ni depende de él.
 	Ventana con la misma forma: barra lateral oscura con pestañas,
@@ -709,29 +709,29 @@ end
 jobPage(pageDelivery, "Entregas",
 	"Reparto de paquetes: busca paquetes y destinos de entrega, se teletransporta y activa el prompt.",
 	"AutoDelivery", "Entrega automática", "Paquetes, reparto y destinos.",
-	{ "delivery", "parcel", "entrega", "paquete" })
+	{ "deliveredparcels", "deliveryfx", "delivery", "parcel" })
 jobPage(pageFishing, "Pesca",
 	"Pesca en el muelle o la orilla: busca prompts de pesca y los activa en bucle.",
 	"AutoFish", "Pesca automática", "Lanzar, esperar y recoger.",
-	{ "fishing", "fish", "pesca", "pier", "muelle" })
+	{ "fishingspots", "fishing", "fish", "pesca" })
 jobPage(pageDiner, "Cocinero del restaurante",
 	"Cocina del restaurante: busca pedidos y estaciones de cocina y los activa.",
 	"AutoCook", "Cocina automática", "Pedidos y estaciones de cocina.",
-	{ "diner", "cook", "kitchen", "cocina", "restaurante" })
+	{ "dinerjob", "dinerguests", "diner", "cook" })
 jobPage(pageFlorist, "Florista",
 	"Floristería: busca flores, ramos y pedidos del tablero y los completa.",
 	"AutoFlorist", "Florista automático", "Flores, ramos y pedidos.",
-	{ "florist", "flower", "flor", "ramo" })
+	{ "floristjob", "glasshouse", "florist", "flower" })
 jobPage(pageToymaker, "Fabricante de juguetes",
 	"Taller de juguetes: busca producción, envoltura y entrega de juguetes.",
 	"AutoToymaker", "Juguetes automáticos", "Producir, envolver y entregar.",
-	{ "toy", "juguete", "workshop", "taller" })
+	{ "toyworkshopjob", "toyworkshop", "toy", "juguete" })
 addCard(pageMarket, "Mercado",
 	"Trabajo en la tienda: atender, devolver carritos y limpiar derrames.")
 addToggle(pageMarket, "AutoMarket", "Mercado automático", "Atender, carritos y limpieza.")
 addToggle(pageMarket, "AutoSell", "Venta automática", "Vender lo que lleves en la canasta o inventario.")
 addButton(pageMarket, "Ir a la zona de trabajo", function()
-	goToStation({ "market", "mercado", "store", "tienda" }, "Mercado")
+	goToStation({ "marketjob", "marketshop", "market", "mercado" }, "Mercado")
 end)
 -- Relojes de turno exactos (del diagnóstico de Dany, 2026-12-28)
 local function startShift(folderName, label)
@@ -780,13 +780,13 @@ addCard(pageNanny, "Niños y niñera",
 addToggle(pageNanny, "AutoNanny", "Cuidar niños automáticamente",
 	"Busca prompts de cuidado, comida y descanso de los niños.")
 addButton(pageNanny, "Contratar niñera ahora", function()
-	goToStation({ "nanny", "niñera", "daycare", "guarderia" }, "Niñera")
+	goToStation({ "nannies", "nannycars", "nanny", "daycarestaff" }, "Niñera")
 end)
 addButton(pageNanny, "Extender niñera (+10 min)", function()
-	goToStation({ "nanny", "niñera", "daycare", "guarderia" }, "Niñera")
+	goToStation({ "nannies", "nannycars", "nanny", "daycarestaff" }, "Niñera")
 end)
 addButton(pageNanny, "Despedir niñera", function()
-	goToStation({ "nanny", "niñera", "daycare", "guarderia" }, "Niñera")
+	goToStation({ "nannies", "nannycars", "nanny", "daycarestaff" }, "Niñera")
 end)
 
 addCard(pageSettings, "Ajustes y presupuesto",
@@ -1172,40 +1172,40 @@ for _, obj in ipairs(telemetryCard:GetChildren()) do
 	if obj:IsA("TextLabel") and obj.LayoutOrder == 2 then telemetryLabel = obj end
 end
 task.spawn(function()
-	local wanted = { "coins", "money", "cash", "level", "xp", "hunger", "energy", "hygiene", "bladder", "fun", "comfort", "mood" }
 	while gui.Parent do
-		local found = {}
-		local function scan(container)
-			if not container then return end
-			for _, obj in ipairs(container:GetDescendants()) do
-				if obj:IsA("ValueBase") then
-					local name = string.lower(obj.Name)
-					for _, w in ipairs(wanted) do
-						if string.find(name, w, 1, true) then
-							table.insert(found, obj.Name .. ": " .. tostring(obj.Value))
-							break
-						end
-					end
-				end
-			end
-			for name, value in pairs(container:GetAttributes()) do
-				local lower = string.lower(name)
-				for _, w in ipairs(wanted) do
-					if string.find(lower, w, 1, true) then
-						table.insert(found, name .. ": " .. tostring(value))
-						break
-					end
-				end
-			end
+		local function attr(name)
+			local v = LocalPlayer:GetAttribute(name)
+			return v == nil and "—" or tostring(v)
 		end
-		scan(LocalPlayer:FindFirstChild("leaderstats"))
-		scan(LocalPlayer)
+		local lines = {
+			"Monedas: " .. attr("EconomyBalance")
+				.. "  ·  Nivel: " .. attr("PlayerLevel")
+				.. "  ·  XP: " .. attr("PlayerXP"),
+			"Hambre " .. attr("Need_Hunger")
+				.. " · Energía " .. attr("Need_Energy")
+				.. " · Higiene " .. attr("Need_Hygiene")
+				.. " · Baño " .. attr("Need_Bladder"),
+			"Diversión " .. attr("Need_Fun")
+				.. " · Comodidad " .. attr("Need_Comfort")
+				.. " · Ánimo " .. attr("SimMood") .. " (" .. attr("SimMoodLabel") .. ")",
+			"Jardín: listas " .. attr("GardenReady")
+				.. " · sedientas " .. attr("GardenThirsty")
+				.. " · plantadas " .. attr("GardenPlanted")
+				.. " · canasta " .. attr("GardenBasket"),
+		}
+		local baby = LocalPlayer:GetAttribute("BabyState")
+		if type(baby) == "string" and baby ~= "" then
+			local name = string.match(baby, '"Name":"([^"]+)"') or "Bebé"
+			local hunger = string.match(baby, '"Hunger":(%d+)') or "—"
+			local sleep = string.match(baby, '"Sleep":(%d+)') or "—"
+			local hygiene = string.match(baby, '"Hygiene":(%d+)') or "—"
+			local attention = string.match(baby, '"Attention":(%d+)') or "—"
+			table.insert(lines, name .. ": hambre " .. hunger
+				.. " · sueño " .. sleep .. " · higiene " .. hygiene
+				.. " · atención " .. attention)
+		end
 		if telemetryLabel then
-			if #found > 0 then
-				telemetryLabel.Text = table.concat(found, "  ·  ", 1, math.min(#found, 6))
-			else
-				telemetryLabel.Text = "El juego no expone monedas/nivel/necesidades con nombres detectables."
-			end
+			telemetryLabel.Text = table.concat(lines, "\n")
 		end
 		task.wait(2)
 	end
@@ -1515,6 +1515,13 @@ task.spawn(function()
 	while gui.Parent do
 		task.wait(1)
 		local hum = getHum()
+		local energy = tonumber(LocalPlayer:GetAttribute("Need_Energy")) or 100
+		local hunger = tonumber(LocalPlayer:GetAttribute("Need_Hunger")) or 100
+		if S.AntiFaint and (energy < 20 or hunger < 20) then
+			setStatus("Necesidad crítica: energía " .. tostring(energy)
+				.. ", hambre " .. tostring(hunger) .. ". Come o duerme pronto.",
+				Color3.fromRGB(255, 120, 120))
+		end
 		if hum and hum.Health > 0 and hum.Health < hum.MaxHealth * 0.35 then
 			if S.AntiFaint then
 				hum.Sit = true
