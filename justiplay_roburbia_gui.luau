@@ -1,97 +1,78 @@
 --!nonstrict
 --[[
-	JustiPlay Loader + GUI para Roburbia  (versión mejorada + extras)
+	Roburbia · Hub propio en español  (v4, independiente)
 	------------------------------------------------------------
-	Base: el loader legacy de GitLab, que en realidad solo reenvía
-	al loader de GitHub probando 3 espejos en paralelo (el primero
-	que responde gana). Esa lógica se conserva y se mejora con:
+	Este script YA NO carga JustiPlay ni depende de él.
+	Ventana con la misma forma: barra lateral oscura con pestañas,
+	tarjetas a la derecha, botones — ⛶ ✕ y círculo flotante al
+	minimizar. Todo en español.
 
-	• GUI propio: botón X (cierra todo) y botón — (minimiza)
-	• Al minimizar queda un círculo flotante; clic = restaurar
-	• GUI y círculo arrastrables (mouse + táctil), con límite de pantalla
-	  y detección clic vs. arrastre en el círculo
-	• Siempre encima: padre en gethui()/CoreGui, DisplayOrder máximo,
-	  IgnoreGuiInset y ZIndexBehavior.Global con ZIndex altos
-	• Estado en vivo del loader, barra de progreso y botón Reintentar
-	• Anti-duplicado: si ya está abierto, cierra la instancia anterior
-	• Al cerrar con la X también destruye los GUI que haya creado
-	  el script cargado (comparando antes/después de cargar)
-	• Tecla RightShift para minimizar / restaurar
-	• Animaciones suaves (TweenService) y limpieza de conexiones
+	Qué se revisó de JustiPlay: su loader es legible y detecta el
+	juego por PlaceId/GameId, pero el módulo de Roburbia y su router
+	de UI vienen ofuscados (.obf.luau), así que sus remotos internos
+	no son visibles ni copiables. Por eso las automatizaciones de
+	este hub son propias: buscan estaciones y ProximityPrompts del
+	juego por nombre/texto, se teletransportan, los activan y se
+	mantienen en movimiento (en Roburbia el reloj del turno se
+	pausa si te quedas quieto).
 
-	Nota honesta sobre el menú de pausa (ESC): ese menú es CoreGui
-	de Roblox. Parentar en gethui()/CoreGui con DisplayOrder máximo
-	es lo más arriba que un GUI puede quedar y en la mayoría de
-	entornos se ve por encima de todo, pero ningún script puede
-	garantizarlo al 100% en todos los casos.
+	Para hacerlo exacto a nivel de remotos: usa la pestaña
+	Diagnóstico dentro de Roburbia, copia el volcado y pásalo para
+	ajustar cada trabajo a los remotos reales de tu servidor.
 ]]
 
---// Configuración -----------------------------------------------------------
 local CONFIG = {
-	Title = "JustiPlay",
-	Subtitle = "Roburbia",
-	Accent = Color3.fromRGB(124, 92, 255),
-	Background = Color3.fromRGB(18, 18, 24),
-	Panel = Color3.fromRGB(28, 28, 38),
-	Text = Color3.fromRGB(240, 240, 245),
-	Muted = Color3.fromRGB(160, 160, 175),
-	AutoLoad = true, -- cargar solo al abrir (false = esperar el botón)
-	CloseLoadedGuis = true, -- la X también cierra lo que cargó el loader
+	Accent = Color3.fromRGB(255, 42, 42),
+	Background = Color3.fromRGB(17, 17, 21),
+	Sidebar = Color3.fromRGB(13, 13, 17),
+	Card = Color3.fromRGB(36, 36, 44),
+	Panel = Color3.fromRGB(28, 28, 36),
+	Text = Color3.fromRGB(245, 245, 248),
+	Muted = Color3.fromRGB(165, 168, 180),
+	CloseLoadedGuis = false,
 	ToggleKey = Enum.KeyCode.RightShift,
-	Timeout = 15, -- segundos máximos esperando un espejo
-	Stagger = 2, -- segundos entre el lanzamiento de cada espejo
-	Urls = {
-		"https://raw.githubusercontent.com/justicript/justiplay/main/script/justiplay_loader.luau",
-		"https://cdn.jsdelivr.net/gh/justicript/justiplay@main/script/justiplay_loader.luau",
-		"https://justiplay-cdn.sigmundprivate.workers.dev/script/justiplay_loader.luau",
-	},
+	Timeout = 15,
+	Stagger = 2,
 }
 
---// Servicios ---------------------------------------------------------------
 local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local TeleportService = game:GetService("TeleportService")
+local VirtualUser = game:GetService("VirtualUser")
 
 local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
---// Anti-duplicado ----------------------------------------------------------
 local env = (getgenv and getgenv()) or _G
-if env.__JustiPlayGui and env.__JustiPlayGui.Destroy then
-	pcall(function() env.__JustiPlayGui:Destroy() end)
+if env.__RoburbiaHubGui and env.__RoburbiaHubGui.Destroy then
+	pcall(function() env.__RoburbiaHubGui:Destroy() end)
 end
 
---// Dónde parentar para quedar por encima de todo ---------------------------
 local function getGuiParent()
-	local ok, hui = pcall(function()
-		return (gethui and gethui()) or nil
-	end)
-	if ok and hui then
-		return hui
-	end
+	local ok, hui = pcall(function() return (gethui and gethui()) or nil end)
+	if ok and hui then return hui end
 	local okCore = pcall(function()
 		local probe = Instance.new("Frame")
 		probe.Parent = CoreGui
 		probe:Destroy()
 	end)
-	if okCore then
-		return CoreGui
-	end
+	if okCore then return CoreGui end
 	return LocalPlayer:WaitForChild("PlayerGui")
 end
 
 local GuiParent = getGuiParent()
 
--- Foto de los GUI que ya existían, para saber cuáles crea el loader
 local function snapshotGuis()
 	local set = {}
 	for _, parent in ipairs({ GuiParent, LocalPlayer:FindFirstChild("PlayerGui") }) do
 		if parent then
 			for _, child in ipairs(parent:GetChildren()) do
-				if child:IsA("ScreenGui") then
-					set[child] = true
-				end
+				if child:IsA("ScreenGui") then set[child] = true end
 			end
 		end
 	end
@@ -100,7 +81,6 @@ end
 
 local guisBeforeLoad = snapshotGuis()
 local loadedGuis = {}
-
 local function refreshLoadedGuis()
 	loadedGuis = {}
 	for _, parent in ipairs({ GuiParent, LocalPlayer:FindFirstChild("PlayerGui") }) do
@@ -112,9 +92,9 @@ local function refreshLoadedGuis()
 			end
 		end
 	end
+	return loadedGuis
 end
 
---// Helpers -----------------------------------------------------------------
 local connections = {}
 local function connect(signal, fn)
 	local c = signal:Connect(fn)
@@ -124,9 +104,7 @@ end
 
 local function create(className, props, parent)
 	local obj = Instance.new(className)
-	for k, v in pairs(props) do
-		obj[k] = v
-	end
+	for k, v in pairs(props) do obj[k] = v end
 	obj.Parent = parent
 	return obj
 end
@@ -137,9 +115,7 @@ end
 
 local function stroke(parent, color, transparency)
 	return create("UIStroke", {
-		Color = color,
-		Thickness = 1,
-		Transparency = transparency or 0.6,
+		Color = color, Thickness = 1, Transparency = transparency or 0.6,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 	}, parent)
 end
@@ -154,334 +130,258 @@ local function clampToScreen(frame)
 	local viewport = Camera.ViewportSize
 	local size = frame.AbsoluteSize
 	local pos = frame.Position
-	local x = math.clamp(pos.X.Offset, 0, math.max(0, viewport.X - size.X))
-	local y = math.clamp(pos.Y.Offset, 0, math.max(0, viewport.Y - size.Y))
-	frame.Position = UDim2.fromOffset(x, y)
+	frame.Position = UDim2.fromOffset(
+		math.clamp(pos.X.Offset, 0, math.max(0, viewport.X - size.X)),
+		math.clamp(pos.Y.Offset, 0, math.max(0, viewport.Y - size.Y))
+	)
 end
 
--- Arrastre genérico. Si se pasa onClick, distingue clic de arrastre.
 local function makeDraggable(frame, handle, onClick)
-	local dragging = false
-	local dragStart, frameStart
-	local moved = 0
-	local startedAt = 0
-
+	local dragging, dragStart, frameStart = false, nil, nil
+	local moved, startedAt = 0, 0
 	connect(handle.InputBegan, function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1
 			or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			moved = 0
-			startedAt = os.clock()
-			dragStart = input.Position
-			frameStart = frame.Position
+			dragging, moved, startedAt = true, 0, os.clock()
+			dragStart, frameStart = input.Position, frame.Position
 		end
 	end)
-
 	connect(UserInputService.InputChanged, function(input)
 		if not dragging then return end
 		if input.UserInputType ~= Enum.UserInputType.MouseMovement
-			and input.UserInputType ~= Enum.UserInputType.Touch then
-			return
-		end
+			and input.UserInputType ~= Enum.UserInputType.Touch then return end
 		local delta = input.Position - dragStart
 		moved = math.max(moved, delta.Magnitude)
 		frame.Position = UDim2.new(
 			frameStart.X.Scale, frameStart.X.Offset + delta.X,
-			frameStart.Y.Scale, frameStart.Y.Offset + delta.Y
-		)
+			frameStart.Y.Scale, frameStart.Y.Offset + delta.Y)
 		clampToScreen(frame)
 	end)
-
 	connect(UserInputService.InputEnded, function(input)
 		if not dragging then return end
 		if input.UserInputType ~= Enum.UserInputType.MouseButton1
-			and input.UserInputType ~= Enum.UserInputType.Touch then
-			return
-		end
+			and input.UserInputType ~= Enum.UserInputType.Touch then return end
 		dragging = false
-		-- Fue un clic, no un arrastre
-		if onClick and moved < 6 and (os.clock() - startedAt) < 0.45 then
-			onClick()
-		end
+		if onClick and moved < 6 and (os.clock() - startedAt) < 0.45 then onClick() end
 	end)
 end
 
---// ScreenGui: lo más arriba posible ---------------------------------------
 local gui = create("ScreenGui", {
-	Name = "JustiPlayLoaderGui",
+	Name = "RoburbiaHubES",
 	ResetOnSpawn = false,
-	IgnoreGuiInset = true, -- ignora la barra superior de Roblox
-	DisplayOrder = 2147483647, -- máximo: por encima de cualquier otro GUI
+	IgnoreGuiInset = true,
+	DisplayOrder = 2147483647,
 	ZIndexBehavior = Enum.ZIndexBehavior.Global,
 }, nil)
-
-pcall(function()
-	if syn and syn.protect_gui then
-		syn.protect_gui(gui)
-	end
-end)
+pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
 gui.Parent = GuiParent
-env.__JustiPlayGui = gui
+env.__RoburbiaHubGui = gui
+guisBeforeLoad[gui] = true
 
---// Ventana principal -------------------------------------------------------
+local viewport = Camera.ViewportSize
+local WIN_W = math.clamp(viewport.X * 0.78, 520, 820)
+local WIN_H = math.clamp(viewport.Y * 0.84, 360, 540)
+local SIDEBAR_W = WIN_W > 640 and 196 or 148
+
 local main = create("Frame", {
 	Name = "Main",
-	Size = UDim2.fromOffset(420, 300),
-	Position = UDim2.new(0.5, -210, 0.5, -150),
+	Size = UDim2.fromOffset(WIN_W, WIN_H),
+	Position = UDim2.new(0.5, -WIN_W / 2, 0.5, -WIN_H / 2),
 	BackgroundColor3 = CONFIG.Background,
 	BorderSizePixel = 0,
 	ClipsDescendants = true,
 }, gui)
-corner(main, 14)
-stroke(main, CONFIG.Accent, 0.35)
+corner(main, 16)
+stroke(main, Color3.fromRGB(52, 52, 62), 0.35)
 
--- Barra de título (zona de arrastre)
-local titleBar = create("Frame", {
-	Name = "TitleBar",
-	Size = UDim2.new(1, 0, 0, 46),
-	BackgroundColor3 = CONFIG.Panel,
+local sidebar = create("Frame", {
+	Name = "Sidebar",
+	Size = UDim2.new(0, SIDEBAR_W, 1, 0),
+	BackgroundColor3 = CONFIG.Sidebar,
 	BorderSizePixel = 0,
 }, main)
-corner(titleBar, 14)
--- Tapa las esquinas redondeadas de abajo de la barra
-create("Frame", {
-	Size = UDim2.new(1, 0, 0, 14),
-	Position = UDim2.new(0, 0, 1, -14),
-	BackgroundColor3 = CONFIG.Panel,
-	BorderSizePixel = 0,
-}, titleBar)
 
 create("TextLabel", {
-	Size = UDim2.new(1, -110, 1, 0),
-	Position = UDim2.fromOffset(16, 0),
+	Size = UDim2.new(1, -20, 0, 30),
+	Position = UDim2.fromOffset(18, 14),
 	BackgroundTransparency = 1,
-	Text = CONFIG.Title .. "  ·  " .. CONFIG.Subtitle,
-	TextColor3 = CONFIG.Text,
-	Font = Enum.Font.GothamBold,
-	TextSize = 16,
+	RichText = true,
+	Text = '<font color="#FFFFFF"><b>ROBUR</b></font><font color="#FF2A2A"><b>BIA</b></font>',
+	Font = Enum.Font.GothamBlack,
+	TextSize = 19,
 	TextXAlignment = Enum.TextXAlignment.Left,
-}, titleBar)
+}, sidebar)
+create("TextLabel", {
+	Size = UDim2.new(1, -20, 0, 18),
+	Position = UDim2.fromOffset(18, 42),
+	BackgroundTransparency = 1,
+	Text = "tu hub en español",
+	Font = Enum.Font.Gotham,
+	TextSize = 12,
+	TextColor3 = CONFIG.Muted,
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, sidebar)
 
--- Botones de ventana: minimizar (—) y cerrar (X), arriba a la derecha
+local tabList = create("ScrollingFrame", {
+	Size = UDim2.new(1, -14, 1, -78),
+	Position = UDim2.fromOffset(7, 70),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 3,
+	ScrollBarImageColor3 = CONFIG.Accent,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, sidebar)
+create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, tabList)
+
+local content = create("Frame", {
+	Name = "Content",
+	Size = UDim2.new(1, -SIDEBAR_W, 1, 0),
+	Position = UDim2.fromOffset(SIDEBAR_W, 0),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+}, main)
+
 local function windowButton(text, offsetX, hoverColor)
 	local btn = create("TextButton", {
-		Size = UDim2.fromOffset(34, 30),
-		Position = UDim2.new(1, offsetX, 0, 8),
-		BackgroundColor3 = CONFIG.Panel,
+		Size = UDim2.fromOffset(36, 32),
+		Position = UDim2.new(1, offsetX, 0, 10),
+		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		Text = text,
 		TextColor3 = CONFIG.Text,
 		Font = Enum.Font.GothamBold,
 		TextSize = 15,
 		AutoButtonColor = false,
-	}, titleBar)
+	}, main)
 	corner(btn, 8)
-	connect(btn.MouseEnter, function() tween(btn, 0.15, { BackgroundColor3 = hoverColor }) end)
-	connect(btn.MouseLeave, function() tween(btn, 0.15, { BackgroundColor3 = CONFIG.Panel }) end)
+	connect(btn.MouseEnter, function()
+		btn.BackgroundTransparency = 0
+		tween(btn, 0.15, { BackgroundColor3 = hoverColor })
+	end)
+	connect(btn.MouseLeave, function() btn.BackgroundTransparency = 1 end)
 	return btn
 end
+local minimizeBtn = windowButton("—", -126, Color3.fromRGB(55, 55, 70))
+local maximizeBtn = windowButton("⛶", -86, Color3.fromRGB(55, 55, 70))
+local closeBtn = windowButton("✕", -46, Color3.fromRGB(200, 50, 60))
 
-local minimizeBtn = windowButton("—", -84, Color3.fromRGB(55, 55, 70))
-local closeBtn = windowButton("✕", -44, Color3.fromRGB(200, 50, 60))
-
--- Cuerpo
-local statusLabel = create("TextLabel", {
-	Size = UDim2.new(1, -32, 0, 52),
-	Position = UDim2.fromOffset(16, 62),
+local dragBar = create("Frame", {
+	Size = UDim2.new(1, -140, 0, 52),
 	BackgroundTransparency = 1,
-	Text = "Listo para cargar.",
-	TextColor3 = CONFIG.Muted,
-	Font = Enum.Font.Gotham,
-	TextSize = 14,
-	TextWrapped = true,
-	TextXAlignment = Enum.TextXAlignment.Left,
-	TextYAlignment = Enum.TextYAlignment.Top,
-}, main)
-
--- Barra de progreso
-local barBack = create("Frame", {
-	Size = UDim2.new(1, -32, 0, 8),
-	Position = UDim2.fromOffset(16, 122),
-	BackgroundColor3 = CONFIG.Panel,
 	BorderSizePixel = 0,
 }, main)
-corner(barBack, 4)
+makeDraggable(main, dragBar)
+makeDraggable(main, sidebar)
 
-local barFill = create("Frame", {
-	Size = UDim2.new(0, 0, 1, 0),
-	BackgroundColor3 = CONFIG.Accent,
-	BorderSizePixel = 0,
-}, barBack)
-corner(barFill, 4)
-
-local function setProgress(fraction)
-	tween(barFill, 0.25, { Size = UDim2.new(math.clamp(fraction, 0, 1), 0, 1, 0) })
+local pages, tabButtons, pageOrder = {}, {}, {}
+local function nextOrder(page)
+	pageOrder[page] = (pageOrder[page] or 0) + 1
+	return pageOrder[page]
 end
-
-local function setStatus(text, color)
-	statusLabel.Text = text
-	if color then
-		statusLabel.TextColor3 = color
+local function selectPage(name)
+	for pageName, page in pairs(pages) do page.Visible = pageName == name end
+	for tabName, btn in pairs(tabButtons) do
+		local active = tabName == name
+		btn.BackgroundColor3 = active and CONFIG.Card or CONFIG.Sidebar
+		btn.TextColor3 = active and CONFIG.Text or CONFIG.Muted
 	end
 end
 
--- Botón principal
-local loadBtn = create("TextButton", {
-	Size = UDim2.new(1, -164, 0, 44),
-	Position = UDim2.fromOffset(16, 150),
-	BackgroundColor3 = CONFIG.Accent,
-	BorderSizePixel = 0,
-	Text = "Cargar",
-	TextColor3 = Color3.new(1, 1, 1),
-	Font = Enum.Font.GothamBold,
-	TextSize = 16,
-	AutoButtonColor = false,
-}, main)
-corner(loadBtn, 10)
-connect(loadBtn.MouseEnter, function()
-	tween(loadBtn, 0.15, { BackgroundColor3 = CONFIG.Accent:Lerp(Color3.new(1, 1, 1), 0.12) })
-end)
-connect(loadBtn.MouseLeave, function()
-	tween(loadBtn, 0.15, { BackgroundColor3 = CONFIG.Accent })
-end)
-
-create("TextLabel", {
-	Size = UDim2.new(1, -32, 0, 40),
-	Position = UDim2.fromOffset(16, 206),
-	BackgroundTransparency = 1,
-	Text = "Arrastra desde la barra de título · — minimiza a un círculo · RightShift oculta/muestra · Extras + abre lo que JustiPlay no trae",
-	TextColor3 = CONFIG.Muted,
-	Font = Enum.Font.Gotham,
-	TextSize = 12,
-	TextWrapped = true,
-	TextXAlignment = Enum.TextXAlignment.Left,
-	TextYAlignment = Enum.TextYAlignment.Top,
-}, main)
-
---// Círculo flotante (estado minimizado) ------------------------------------
-local circle = create("TextButton", {
-	Name = "FloatingCircle",
-	Size = UDim2.fromOffset(58, 58),
-	Position = UDim2.new(1, -82, 0.5, -29),
-	BackgroundColor3 = CONFIG.Accent,
-	BorderSizePixel = 0,
-	Text = "J",
-	TextColor3 = Color3.new(1, 1, 1),
-	Font = Enum.Font.GothamBlack,
-	TextSize = 26,
-	AutoButtonColor = false,
-	Visible = false,
-}, gui)
-corner(circle, 29) -- radio = mitad del tamaño: círculo perfecto
-stroke(circle, Color3.new(1, 1, 1), 0.45)
-
--- Pulso suave para que se note que está vivo
-task.spawn(function()
-	while gui.Parent do
-		if circle.Visible then
-			tween(circle, 0.9, { Size = UDim2.fromOffset(62, 62) })
-			task.wait(0.95)
-			tween(circle, 0.9, { Size = UDim2.fromOffset(58, 58) })
-			task.wait(0.95)
-		else
-			task.wait(0.4)
-		end
-	end
-end)
-
--- Todo con ZIndex altísimo para quedar por encima de cualquier menú
-for _, obj in ipairs(gui:GetDescendants()) do
-	if obj:IsA("GuiObject") then
-		obj.ZIndex = 100000
-	end
-end
-main.ZIndex = 100000
-circle.ZIndex = 100001
-
---// Minimizar / restaurar / cerrar ------------------------------------------
-local minimized = false
-local extrasPanel = nil
-local extrasWasVisible = false
-local cleanupExtras = function() end
-
-local function minimize()
-	if minimized then return end
-	minimized = true
-	-- El círculo aparece donde estaba la ventana, para no perderlo
-	local mainPos = main.AbsolutePosition
-	circle.Position = UDim2.fromOffset(mainPos.X + main.AbsoluteSize.X - 58, mainPos.Y)
-	clampToScreen(circle)
-	extrasWasVisible = extrasPanel and extrasPanel.Visible or false
-	if extrasPanel then extrasPanel.Visible = false end
-	main.Visible = false
-	circle.Visible = true
+local tabCount = 0
+local function createPage(name, icon)
+	tabCount += 1
+	local btn = create("TextButton", {
+		LayoutOrder = tabCount,
+		Size = UDim2.new(1, 0, 0, 40),
+		BackgroundColor3 = CONFIG.Sidebar,
+		BorderSizePixel = 0,
+		Text = "  " .. icon .. "   " .. name,
+		TextColor3 = CONFIG.Muted,
+		Font = Enum.Font.Gotham,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		AutoButtonColor = false,
+	}, tabList)
+	corner(btn, 9)
+	tabButtons[name] = btn
+	connect(btn.MouseButton1Click, function() selectPage(name) end)
+	local page = create("ScrollingFrame", {
+		Name = "Page_" .. name,
+		Size = UDim2.new(1, -24, 1, -66),
+		Position = UDim2.fromOffset(12, 54),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 4,
+		ScrollBarImageColor3 = CONFIG.Accent,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Visible = false,
+	}, content)
+	create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+	create("UIPadding", {
+		PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 12),
+		PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 10),
+	}, page)
+	pages[name] = page
+	pageOrder[page] = 0
+	return page
 end
 
-local function restore()
-	if not minimized then return end
-	minimized = false
-	circle.Visible = false
-	main.Visible = true
-	if extrasPanel and extrasWasVisible then extrasPanel.Visible = true end
-	clampToScreen(main)
+local function addSeparator()
+	tabCount += 1
+	create("TextLabel", {
+		LayoutOrder = tabCount,
+		Size = UDim2.new(1, 0, 0, 26),
+		BackgroundTransparency = 1,
+		Text = "  NUEVO · EXTRAS",
+		TextColor3 = CONFIG.Accent,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, tabList)
 end
 
-local function closeAll()
-	pcall(cleanupExtras)
-	-- Cierra también los GUI que haya creado el script cargado
-	if CONFIG.CloseLoadedGuis then
-		refreshLoadedGuis()
-		for _, loaded in ipairs(loadedGuis) do
-			if loaded ~= gui then
-				pcall(function() loaded:Destroy() end)
-			end
-		end
+local function addCard(page, title, body)
+	local card = create("Frame", {
+		LayoutOrder = nextOrder(page),
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundColor3 = CONFIG.Card,
+		BorderSizePixel = 0,
+	}, page)
+	corner(card, 12)
+	create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, card)
+	create("UIPadding", {
+		PaddingLeft = UDim.new(0, 16), PaddingRight = UDim.new(0, 16),
+		PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12),
+	}, card)
+	if title then
+		create("TextLabel", {
+			LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+			Text = title, TextColor3 = CONFIG.Text, Font = Enum.Font.GothamBold,
+			TextSize = 16, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left,
+		}, card)
 	end
-	for _, c in ipairs(connections) do
-		pcall(function() c:Disconnect() end)
+	if body then
+		create("TextLabel", {
+			LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+			Text = body, TextColor3 = CONFIG.Muted, Font = Enum.Font.Gotham,
+			TextSize = 13, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left,
+		}, card)
 	end
-	if env.__JustiPlayGui == gui then
-		env.__JustiPlayGui = nil
-	end
-	gui:Destroy()
+	return card
 end
 
-connect(closeBtn.MouseButton1Click, closeAll)
-connect(minimizeBtn.MouseButton1Click, minimize)
-
-makeDraggable(main, titleBar)
-makeDraggable(circle, circle, restore) -- arrastrar mueve; clic restaura
-
-connect(UserInputService.InputBegan, function(input, gameProcessed)
-	if gameProcessed then return end
-	if input.KeyCode == CONFIG.ToggleKey then
-		if minimized then restore() else minimize() end
-	end
-end)
-
-connect(Camera:GetPropertyChangedSignal("ViewportSize"), function()
-	clampToScreen(main)
-	clampToScreen(circle)
-end)
-
-
---// Extras para Roburbia: lo que JustiPlay no trae -------------------------
--- JustiPlay en Roburbia ya trae: Auto Cook, Auto Delivery, Auto Market,
--- Auto Sell, Auto Fish, Auto Florist, Auto Paint, Auto Toymaker,
--- Anti-Faint y Auto Recover. Esto agrega lo que otros hubs sí traen y
--- ese no: movimiento, visuales/ESP, viaje, telemetría, reclamos,
--- jardín/nieve/necesidades por prompts, anti-AFK, FPS, config guardada
--- y Stop All. Los "Auto por prompts" son experimentales: buscan
--- ProximityPrompts por palabras clave porque el módulo original de
--- Roburbia viene ofuscado y sus remotos internos no son visibles.
-
-local HttpService = game:GetService("HttpService")
-local Lighting = game:GetService("Lighting")
-local RunService = game:GetService("RunService")
-local TeleportService = game:GetService("TeleportService")
-local VirtualUser = game:GetService("VirtualUser")
-
+local toggleSetters = {}
 local S = {
+	AutoDelivery = false, AutoFish = false, AutoCook = false,
+	AutoFlorist = false, AutoToymaker = false, AutoMarket = false,
+	AutoPaint = false, AutoSell = false, AutoNanny = false,
+	AntiFaint = false, AutoRecover = false, KeepMoving = true,
+	NannyBudget = 500,
 	WalkSpeed = false, Speed = 32,
 	Jump = false, JumpPower = 80,
 	Fly = false, FlySpeed = 50,
@@ -491,6 +391,257 @@ local S = {
 	AutoClaim = false, AutoBills = false, AutoGarden = false,
 	AutoSnow = false, AutoNeeds = false, AutoServe = false,
 }
+local setStatusRef = function() end
+
+local function addToggle(page, key, label, description, callback)
+	local card = create("Frame", {
+		LayoutOrder = nextOrder(page),
+		Size = UDim2.new(1, 0, 0, description and 64 or 48),
+		BackgroundColor3 = CONFIG.Card, BorderSizePixel = 0,
+	}, page)
+	corner(card, 12)
+	create("TextLabel", {
+		Size = UDim2.new(1, -92, 0, 24),
+		Position = UDim2.fromOffset(16, description and 9 or 12),
+		BackgroundTransparency = 1, Text = label, TextColor3 = CONFIG.Text,
+		Font = Enum.Font.GothamBold, TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, card)
+	if description then
+		create("TextLabel", {
+			Size = UDim2.new(1, -92, 0, 28),
+			Position = UDim2.fromOffset(16, 31),
+			BackgroundTransparency = 1, Text = description, TextColor3 = CONFIG.Muted,
+			Font = Enum.Font.Gotham, TextSize = 12, TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+		}, card)
+	end
+	local pill = create("TextButton", {
+		Size = UDim2.fromOffset(56, 28),
+		Position = UDim2.new(1, -72, 0.5, -14),
+		BackgroundColor3 = Color3.fromRGB(62, 62, 76), BorderSizePixel = 0,
+		Text = "OFF", TextColor3 = CONFIG.Text, Font = Enum.Font.GothamBold,
+		TextSize = 12, AutoButtonColor = false,
+	}, card)
+	corner(pill, 14)
+	local function set(value, silent)
+		S[key] = value and true or false
+		pill.Text = S[key] and "ON" or "OFF"
+		pill.BackgroundColor3 = S[key] and CONFIG.Accent or Color3.fromRGB(62, 62, 76)
+		if callback then
+			local ok, err = pcall(callback, S[key])
+			if not ok and not silent then
+				setStatusRef(label .. ": " .. tostring(err), Color3.fromRGB(255, 120, 120))
+			end
+		end
+	end
+	toggleSetters[key] = set
+	connect(pill.MouseButton1Click, function() set(not S[key]) end)
+	if S[key] then set(true, true) end
+	return set
+end
+
+local function addButton(page, label, callback)
+	local btn = create("TextButton", {
+		LayoutOrder = nextOrder(page),
+		Size = UDim2.new(1, 0, 0, 44),
+		BackgroundColor3 = CONFIG.Card, BorderSizePixel = 0,
+		Text = label, TextColor3 = CONFIG.Text, Font = Enum.Font.Gotham,
+		TextSize = 14, AutoButtonColor = false,
+	}, page)
+	corner(btn, 12)
+	stroke(btn, CONFIG.Accent, 0.7)
+	connect(btn.MouseButton1Click, function()
+		local ok, err = pcall(callback)
+		if not ok then setStatusRef(label .. ": " .. tostring(err), Color3.fromRGB(255, 120, 120)) end
+	end)
+	return btn
+end
+
+local function addSlider(page, key, label, min, max, step, callback)
+	local card = create("Frame", {
+		LayoutOrder = nextOrder(page),
+		Size = UDim2.new(1, 0, 0, 48),
+		BackgroundColor3 = CONFIG.Card, BorderSizePixel = 0,
+	}, page)
+	corner(card, 12)
+	create("TextLabel", {
+		Size = UDim2.new(1, -170, 1, 0), Position = UDim2.fromOffset(16, 0),
+		BackgroundTransparency = 1, Text = label, TextColor3 = CONFIG.Text,
+		Font = Enum.Font.Gotham, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
+	}, card)
+	local valueLabel = create("TextLabel", {
+		Size = UDim2.fromOffset(52, 48), Position = UDim2.new(1, -162, 0, 0),
+		BackgroundTransparency = 1, Text = tostring(S[key]),
+		TextColor3 = CONFIG.Accent, Font = Enum.Font.GothamBold, TextSize = 14,
+	}, card)
+	local function smallBtn(text, x)
+		local b = create("TextButton", {
+			Size = UDim2.fromOffset(40, 30),
+			Position = UDim2.new(1, x, 0.5, -15),
+			BackgroundColor3 = Color3.fromRGB(62, 62, 76), BorderSizePixel = 0,
+			Text = text, TextColor3 = CONFIG.Text, Font = Enum.Font.GothamBold,
+			TextSize = 17, AutoButtonColor = false,
+		}, card)
+		corner(b, 9)
+		return b
+	end
+	local function apply(delta)
+		S[key] = math.clamp(S[key] + delta, min, max)
+		valueLabel.Text = tostring(S[key])
+		if callback then pcall(callback, S[key]) end
+	end
+	connect(smallBtn("−", -102).MouseButton1Click, function() apply(-step) end)
+	connect(smallBtn("+", -54).MouseButton1Click, function() apply(step) end)
+	toggleSetters[key] = function(value)
+		S[key] = math.clamp(tonumber(value) or S[key], min, max)
+		valueLabel.Text = tostring(S[key])
+		if callback then pcall(callback, S[key]) end
+	end
+end
+
+local circle = create("TextButton", {
+	Name = "FloatingCircle",
+	Size = UDim2.fromOffset(50, 50),
+	Position = UDim2.new(1, -66, 0.62, 0),
+	BackgroundColor3 = Color3.fromRGB(17, 17, 21),
+	BorderSizePixel = 0, RichText = true,
+	Text = '<font color="#FFFFFF"><b>R</b></font>',
+	TextColor3 = CONFIG.Text, Font = Enum.Font.GothamBlack, TextSize = 24,
+	AutoButtonColor = false, Visible = false,
+}, gui)
+corner(circle, 25)
+stroke(circle, CONFIG.Accent, 0.15)
+
+local minimized = false
+local cleanupExtras = function() end
+
+local function minimize()
+	if minimized then return end
+	minimized = true
+	main.Visible = false
+	circle.Visible = true
+	clampToScreen(circle)
+end
+local function restore()
+	if not minimized then return end
+	minimized = false
+	circle.Visible = false
+	main.Visible = true
+	clampToScreen(main)
+end
+local function closeAll()
+	pcall(cleanupExtras)
+	if CONFIG.CloseLoadedGuis then
+		refreshLoadedGuis()
+		for _, loaded in ipairs(loadedGuis) do
+			if loaded ~= gui then pcall(function() loaded:Destroy() end) end
+		end
+	end
+	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+	if env.__RoburbiaHubGui == gui then env.__RoburbiaHubGui = nil end
+	gui:Destroy()
+end
+
+connect(closeBtn.MouseButton1Click, closeAll)
+connect(minimizeBtn.MouseButton1Click, minimize)
+makeDraggable(circle, circle, restore)
+
+local maximized, savedSize, savedPos = false, nil, nil
+connect(maximizeBtn.MouseButton1Click, function()
+	local vp = Camera.ViewportSize
+	if not maximized then
+		savedSize, savedPos = main.Size, main.Position
+		main.Size = UDim2.fromOffset(vp.X * 0.96, vp.Y * 0.92)
+		main.Position = UDim2.fromOffset(vp.X * 0.02, vp.Y * 0.04)
+		maximized = true
+	else
+		main.Size, main.Position = savedSize, savedPos
+		maximized = false
+		clampToScreen(main)
+	end
+end)
+
+connect(UserInputService.InputBegan, function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == CONFIG.ToggleKey then
+		if minimized then restore() else minimize() end
+	end
+end)
+connect(Camera:GetPropertyChangedSignal("ViewportSize"), function()
+	clampToScreen(main)
+	clampToScreen(circle)
+end)
+
+--// Páginas: trabajos de Roburbia (en español) + extras nuevos -------------
+local pageInfo = createPage("Información", "ⓘ")
+local pageDelivery = createPage("Entregas", "▣")
+local pageFishing = createPage("Pesca", "≋")
+local pageDiner = createPage("Cocinero", "Ψ")
+local pageFlorist = createPage("Florista", "✿")
+local pageToymaker = createPage("Juguetes", "▦")
+local pageMarket = createPage("Mercado", "🛒")
+local pagePainting = createPage("Pintura", "🎨")
+local pageNanny = createPage("Niños y niñera", "🧸")
+local pageSettings = createPage("Ajustes", "⚙")
+addSeparator()
+local pageMove = createPage("Movimiento", "➤")
+local pageVisuals = createPage("Visuales", "◉")
+local pageTravel = createPage("Viaje", "◎")
+local pageAuto = createPage("Auto extra", "✦")
+local pageSession = createPage("Sesión", "☰")
+local pageDiag = createPage("Diagnóstico", "⌕")
+
+-- Información / cargador
+addCard(pageInfo, "Roburbia, tu hub en español",
+	"Este script es propio y ya no depende de JustiPlay. Trae las mismas categorías de trabajo, "
+	.. "en español, más las opciones nuevas que le faltaban. Arrastra desde arriba, minimiza con — "
+	.. "para dejar solo el círculo flotante, y cierra todo con ✕.")
+local statusCard = addCard(pageInfo, "Estado", "Listo. Activa un trabajo en su pestaña o un extra abajo.")
+local statusLabel = statusCard:FindFirstChildOfClass("TextLabel")
+-- El segundo label de la tarjeta es el cuerpo/estado
+for _, obj in ipairs(statusCard:GetChildren()) do
+	if obj:IsA("TextLabel") and obj.LayoutOrder == 2 then statusLabel = obj end
+end
+local function setStatus(text, color)
+	if statusLabel then
+		statusLabel.Text = text
+		if color then statusLabel.TextColor3 = color end
+	end
+end
+setStatusRef = setStatus
+
+local barBack = create("Frame", {
+	LayoutOrder = nextOrder(pageInfo),
+	Size = UDim2.new(1, 0, 0, 8),
+	BackgroundColor3 = CONFIG.Card, BorderSizePixel = 0,
+}, pageInfo)
+corner(barBack, 4)
+local barFill = create("Frame", {
+	Size = UDim2.new(0, 0, 1, 0),
+	BackgroundColor3 = CONFIG.Accent, BorderSizePixel = 0,
+}, barBack)
+corner(barFill, 4)
+local function setProgress(fraction)
+	tween(barFill, 0.25, { Size = UDim2.new(math.clamp(fraction, 0, 1), 0, 1, 0) })
+end
+
+local loadBtn = create("TextButton", {
+	LayoutOrder = nextOrder(pageInfo),
+	Size = UDim2.new(1, 0, 0, 48),
+	BackgroundColor3 = CONFIG.Accent, BorderSizePixel = 0,
+	Text = "Detener todas las automatizaciones", TextColor3 = Color3.new(1, 1, 1),
+	Font = Enum.Font.GothamBold, TextSize = 16, AutoButtonColor = false,
+}, pageInfo)
+corner(loadBtn, 12)
+
+addCard(pageInfo, "Trabajos incluidos",
+	"Entregas, pesca, cocina, florista, juguetes, mercado, pintura, venta, "
+	.. "antidesmayo, recuperación y niñera, cada uno en su pestaña y en español.")
+addCard(pageInfo, "Extras que agregamos",
+	"Movimiento (velocidad, vuelo, noclip), visuales y ESP, teleports y server hop, "
+	.. "reclamos/cuentas/jardín/nieve/necesidades por prompts, telemetría, "
+	.. "configuración guardada, diagnóstico y detener todo. Está en las pestañas de abajo, en NUEVO · EXTRAS.")
 
 local function getChar() return LocalPlayer.Character end
 local function getRoot()
@@ -502,257 +653,111 @@ local function getHum()
 	return c and c:FindFirstChildOfClass("Humanoid")
 end
 
--- Botón para abrir/cerrar el panel de extras
-local extrasBtn = create("TextButton", {
-	Size = UDim2.fromOffset(124, 44),
-	Position = UDim2.new(1, -140, 0, 150),
-	BackgroundColor3 = CONFIG.Panel,
-	BorderSizePixel = 0,
-	Text = "Extras +",
-	TextColor3 = CONFIG.Text,
-	Font = Enum.Font.GothamBold,
-	TextSize = 15,
-	AutoButtonColor = false,
-}, main)
-corner(extrasBtn, 10)
-stroke(extrasBtn, CONFIG.Accent, 0.4)
-
-extrasPanel = create("Frame", {
-	Name = "RoburbiaExtras",
-	Size = UDim2.fromOffset(360, 540),
-	Position = UDim2.new(0.5, 220, 0.5, -270),
-	BackgroundColor3 = CONFIG.Background,
-	BorderSizePixel = 0,
-	ClipsDescendants = true,
-	Visible = false,
-}, gui)
-corner(extrasPanel, 14)
-stroke(extrasPanel, CONFIG.Accent, 0.35)
-
-local extrasTitle = create("Frame", {
-	Size = UDim2.new(1, 0, 0, 46),
-	BackgroundColor3 = CONFIG.Panel,
-	BorderSizePixel = 0,
-}, extrasPanel)
-corner(extrasTitle, 14)
-create("Frame", {
-	Size = UDim2.new(1, 0, 0, 14),
-	Position = UDim2.new(0, 0, 1, -14),
-	BackgroundColor3 = CONFIG.Panel,
-	BorderSizePixel = 0,
-}, extrasTitle)
-create("TextLabel", {
-	Size = UDim2.new(1, -60, 1, 0),
-	Position = UDim2.fromOffset(16, 0),
-	BackgroundTransparency = 1,
-	Text = "Extras · Roburbia",
-	TextColor3 = CONFIG.Text,
-	Font = Enum.Font.GothamBold,
-	TextSize = 16,
-	TextXAlignment = Enum.TextXAlignment.Left,
-}, extrasTitle)
-
-local extrasClose = create("TextButton", {
-	Size = UDim2.fromOffset(34, 30),
-	Position = UDim2.new(1, -44, 0, 8),
-	BackgroundColor3 = CONFIG.Panel,
-	BorderSizePixel = 0,
-	Text = "—",
-	TextColor3 = CONFIG.Text,
-	Font = Enum.Font.GothamBold,
-	TextSize = 15,
-	AutoButtonColor = false,
-}, extrasTitle)
-corner(extrasClose, 8)
-connect(extrasClose.MouseButton1Click, function() extrasPanel.Visible = false end)
-connect(extrasBtn.MouseButton1Click, function()
-	extrasPanel.Visible = not extrasPanel.Visible
-	if extrasPanel.Visible then clampToScreen(extrasPanel) end
-end)
-makeDraggable(extrasPanel, extrasTitle)
-
-local telemetry = create("TextLabel", {
-	Size = UDim2.new(1, -32, 0, 34),
-	Position = UDim2.fromOffset(16, 54),
-	BackgroundTransparency = 1,
-	Text = "Telemetría: buscando datos…",
-	TextColor3 = CONFIG.Muted,
-	Font = Enum.Font.Gotham,
-	TextSize = 12,
-	TextWrapped = true,
-	TextXAlignment = Enum.TextXAlignment.Left,
-	TextYAlignment = Enum.TextYAlignment.Top,
-}, extrasPanel)
-
-local scroll = create("ScrollingFrame", {
-	Size = UDim2.new(1, -20, 1, -104),
-	Position = UDim2.fromOffset(10, 94),
-	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	ScrollBarThickness = 4,
-	ScrollBarImageColor3 = CONFIG.Accent,
-	CanvasSize = UDim2.new(0, 0, 0, 0),
-	AutomaticCanvasSize = Enum.AutomaticSize.Y,
-}, extrasPanel)
-create("UIListLayout", {
-	Padding = UDim.new(0, 6),
-	SortOrder = Enum.SortOrder.LayoutOrder,
-}, scroll)
-create("UIPadding", {
-	PaddingLeft = UDim.new(0, 6),
-	PaddingRight = UDim.new(0, 10),
-	PaddingTop = UDim.new(0, 4),
-	PaddingBottom = UDim.new(0, 8),
-}, scroll)
-
-local layoutOrder = 0
-local toggleSetters = {}
-
-local function addSection(text)
-	layoutOrder += 1
-	create("TextLabel", {
-		LayoutOrder = layoutOrder,
-		Size = UDim2.new(1, 0, 0, 24),
-		BackgroundTransparency = 1,
-		Text = text,
-		TextColor3 = CONFIG.Accent,
-		Font = Enum.Font.GothamBold,
-		TextSize = 13,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	}, scroll)
-end
-
-local function addToggle(key, label, callback)
-	layoutOrder += 1
-	local btn = create("TextButton", {
-		LayoutOrder = layoutOrder,
-		Size = UDim2.new(1, 0, 0, 38),
-		BackgroundColor3 = CONFIG.Panel,
-		BorderSizePixel = 0,
-		Text = "",
-		AutoButtonColor = false,
-	}, scroll)
-	corner(btn, 9)
-	local nameLabel = create("TextLabel", {
-		Size = UDim2.new(1, -76, 1, 0),
-		Position = UDim2.fromOffset(12, 0),
-		BackgroundTransparency = 1,
-		Text = label,
-		TextColor3 = CONFIG.Text,
-		Font = Enum.Font.Gotham,
-		TextSize = 13,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	}, btn)
-	local stateLabel = create("TextLabel", {
-		Size = UDim2.fromOffset(52, 24),
-		Position = UDim2.new(1, -62, 0.5, -12),
-		BackgroundColor3 = Color3.fromRGB(55, 55, 70),
-		BorderSizePixel = 0,
-		Text = "OFF",
-		TextColor3 = CONFIG.Text,
-		Font = Enum.Font.GothamBold,
-		TextSize = 12,
-	}, btn)
-	corner(stateLabel, 12)
-
-	local function set(value, silent)
-		S[key] = value and true or false
-		stateLabel.Text = S[key] and "ON" or "OFF"
-		stateLabel.BackgroundColor3 = S[key] and CONFIG.Accent or Color3.fromRGB(55, 55, 70)
-		if callback then
-			local ok, err = pcall(callback, S[key])
-			if not ok and not silent then
-				setStatus(label .. ": " .. tostring(err), Color3.fromRGB(255, 120, 120))
+-- Trabajos propios: motor por estaciones/prompts (ver AUTO_KEYWORDS)
+local function findStation(names)
+	local best, bestDist = nil, math.huge
+	local root = getRoot()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			local name = string.lower(obj.Name)
+			local full = string.lower(obj:GetFullName())
+			for _, wanted in ipairs(names) do
+				if string.find(name, wanted, 1, true) or string.find(full, wanted, 1, true) then
+					local dist = root and (root.Position - obj.Position).Magnitude or 0
+					if dist < bestDist then best, bestDist = obj, dist end
+					break
+				end
 			end
 		end
 	end
-	toggleSetters[key] = set
-	connect(btn.MouseButton1Click, function() set(not S[key]) end)
-	return set
+	return best
 end
 
-local function addButton(label, callback)
-	layoutOrder += 1
-	local btn = create("TextButton", {
-		LayoutOrder = layoutOrder,
-		Size = UDim2.new(1, 0, 0, 38),
-		BackgroundColor3 = CONFIG.Panel,
-		BorderSizePixel = 0,
-		Text = label,
-		TextColor3 = CONFIG.Text,
-		Font = Enum.Font.Gotham,
-		TextSize = 13,
-		AutoButtonColor = false,
-	}, scroll)
-	corner(btn, 9)
-	stroke(btn, CONFIG.Accent, 0.65)
-	connect(btn.MouseButton1Click, function()
-		local ok, err = pcall(callback)
-		if not ok then
-			setStatus(label .. ": " .. tostring(err), Color3.fromRGB(255, 120, 120))
-		end
+local function goToStation(names, label)
+	local root = getRoot()
+	local station = findStation(names)
+	if root and station then
+		root.CFrame = CFrame.lookAt(station.Position + Vector3.new(0, 3, 6), station.Position)
+		setStatus("Teleport a la zona de " .. label .. ".")
+	else
+		setStatus("No encontré una zona con ese nombre en este servidor. "
+			.. "Usa Diagnóstico para ver los nombres reales.", Color3.fromRGB(255, 200, 120))
+	end
+end
+
+local function jobPage(page, title, body, toggleKey, toggleLabel, toggleDesc, stationNames)
+	addCard(page, title, body)
+	addToggle(page, toggleKey, toggleLabel, toggleDesc)
+	addButton(page, "Ir a la zona de trabajo", function()
+		goToStation(stationNames, title)
 	end)
-	return btn
-end
-
-local function addSlider(key, label, min, max, step, callback)
-	layoutOrder += 1
-	local row = create("Frame", {
-		LayoutOrder = layoutOrder,
-		Size = UDim2.new(1, 0, 0, 38),
-		BackgroundColor3 = CONFIG.Panel,
-		BorderSizePixel = 0,
-	}, scroll)
-	corner(row, 9)
-	create("TextLabel", {
-		Size = UDim2.new(1, -150, 1, 0),
-		Position = UDim2.fromOffset(12, 0),
-		BackgroundTransparency = 1,
-		Text = label,
-		TextColor3 = CONFIG.Text,
-		Font = Enum.Font.Gotham,
-		TextSize = 13,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	}, row)
-	local valueLabel = create("TextLabel", {
-		Size = UDim2.fromOffset(52, 1 * 38),
-		Position = UDim2.new(1, -146, 0, 0),
-		BackgroundTransparency = 1,
-		Text = tostring(S[key]),
-		TextColor3 = CONFIG.Accent,
-		Font = Enum.Font.GothamBold,
-		TextSize = 13,
-	}, row)
-	local function smallBtn(text, x)
-		local b = create("TextButton", {
-			Size = UDim2.fromOffset(38, 28),
-			Position = UDim2.new(1, x, 0.5, -14),
-			BackgroundColor3 = Color3.fromRGB(55, 55, 70),
-			BorderSizePixel = 0,
-			Text = text,
-			TextColor3 = CONFIG.Text,
-			Font = Enum.Font.GothamBold,
-			TextSize = 16,
-			AutoButtonColor = false,
-		}, row)
-		corner(b, 8)
-		return b
-	end
-	local function apply(delta)
-		S[key] = math.clamp(S[key] + delta, min, max)
-		valueLabel.Text = tostring(S[key])
-		if callback then pcall(callback, S[key]) end
-	end
-	connect(smallBtn("−", -90).MouseButton1Click, function() apply(-step) end)
-	connect(smallBtn("+", -46).MouseButton1Click, function() apply(step) end)
-	toggleSetters[key] = function(value)
-		S[key] = math.clamp(tonumber(value) or S[key], min, max)
-		valueLabel.Text = tostring(S[key])
-		if callback then pcall(callback, S[key]) end
+	addToggle(page, "KeepMoving_" .. toggleKey, "Mantenerme en movimiento",
+		"En Roburbia el reloj del turno se pausa si te quedas quieto.", function(on)
+			S.KeepMoving = on
+		end)
+	-- El toggle de arriba comparte el mismo estado global
+	S["KeepMoving_" .. toggleKey] = S.KeepMoving
+	if toggleSetters["KeepMoving_" .. toggleKey] then
+		toggleSetters["KeepMoving_" .. toggleKey](S.KeepMoving, true)
 	end
 end
 
--- Movimiento ---------------------------------------------------------------
+jobPage(pageDelivery, "Entregas",
+	"Reparto de paquetes: busca paquetes y destinos de entrega, se teletransporta y activa el prompt.",
+	"AutoDelivery", "Entrega automática", "Paquetes, reparto y destinos.",
+	{ "delivery", "parcel", "entrega", "paquete" })
+jobPage(pageFishing, "Pesca",
+	"Pesca en el muelle o la orilla: busca prompts de pesca y los activa en bucle.",
+	"AutoFish", "Pesca automática", "Lanzar, esperar y recoger.",
+	{ "fishing", "fish", "pesca", "pier", "muelle" })
+jobPage(pageDiner, "Cocinero del restaurante",
+	"Cocina del restaurante: busca pedidos y estaciones de cocina y los activa.",
+	"AutoCook", "Cocina automática", "Pedidos y estaciones de cocina.",
+	{ "diner", "cook", "kitchen", "cocina", "restaurante" })
+jobPage(pageFlorist, "Florista",
+	"Floristería: busca flores, ramos y pedidos del tablero y los completa.",
+	"AutoFlorist", "Florista automático", "Flores, ramos y pedidos.",
+	{ "florist", "flower", "flor", "ramo" })
+jobPage(pageToymaker, "Fabricante de juguetes",
+	"Taller de juguetes: busca producción, envoltura y entrega de juguetes.",
+	"AutoToymaker", "Juguetes automáticos", "Producir, envolver y entregar.",
+	{ "toy", "juguete", "workshop", "taller" })
+addCard(pageMarket, "Mercado",
+	"Trabajo en la tienda: atender, devolver carritos y limpiar derrames.")
+addToggle(pageMarket, "AutoMarket", "Mercado automático", "Atender, carritos y limpieza.")
+addToggle(pageMarket, "AutoSell", "Venta automática", "Vender lo que lleves en la canasta o inventario.")
+addButton(pageMarket, "Ir a la zona de trabajo", function()
+	goToStation({ "market", "mercado", "store", "tienda" }, "Mercado")
+end)
+jobPage(pagePainting, "Pintura",
+	"Trabajos de pintar: busca lienzos y encargos de pintura y los activa.",
+	"AutoPaint", "Pintura automática", "Lienzos y encargos de pintura.",
+	{ "paint", "pintura", "canvas", "lienzo" })
+
+addCard(pageNanny, "Niños y niñera",
+	"Contrata, extiende o despide a tu niñera buscando su prompt en el mundo. "
+	.. "Si el juego lo maneja solo por menú, usa Diagnóstico para capturar el remoto exacto.")
+addToggle(pageNanny, "AutoNanny", "Cuidar niños automáticamente",
+	"Busca prompts de cuidado, comida y descanso de los niños.")
+addButton(pageNanny, "Contratar niñera ahora", function()
+	goToStation({ "nanny", "niñera", "daycare", "guarderia" }, "Niñera")
+end)
+addButton(pageNanny, "Extender niñera (+10 min)", function()
+	goToStation({ "nanny", "niñera", "daycare", "guarderia" }, "Niñera")
+end)
+addButton(pageNanny, "Despedir niñera", function()
+	goToStation({ "nanny", "niñera", "daycare", "guarderia" }, "Niñera")
+end)
+
+addCard(pageSettings, "Ajustes y presupuesto",
+	"Protección de tu personaje y límite de gasto para la niñera.")
+addToggle(pageSettings, "AntiFaint", "Antidesmayo",
+	"Si tu salud baja mucho, se sienta a recuperar y avisa en Estado.")
+addToggle(pageSettings, "AutoRecover", "Recuperación automática",
+	"Usa comida de tu mochila y se sienta cuando tu salud está baja.")
+addSlider(pageSettings, "NannyBudget", "Presupuesto niñera (monedas)", 0, 5000, 100)
+
+--// Extras: movimiento -------------------------------------------------------
 local function applySpeed()
 	local hum = getHum()
 	if hum then hum.WalkSpeed = S.WalkSpeed and S.Speed or 16 end
@@ -765,11 +770,10 @@ local function applyJump()
 	end
 end
 
-addSection("MOVIMIENTO")
-addToggle("WalkSpeed", "Velocidad al caminar", applySpeed)
-addSlider("Speed", "Velocidad", 16, 100, 4, applySpeed)
-addToggle("Jump", "Salto potenciado", applyJump)
-addSlider("JumpPower", "Fuerza de salto", 50, 200, 10, applyJump)
+addToggle(pageMove, "WalkSpeed", "Velocidad al caminar", nil, applySpeed)
+addSlider(pageMove, "Speed", "Velocidad", 16, 100, 4, applySpeed)
+addToggle(pageMove, "Jump", "Salto potenciado", nil, applyJump)
+addSlider(pageMove, "JumpPower", "Fuerza de salto", 50, 200, 10, applyJump)
 
 local flyVel, flyGyro, flyConn
 local function stopFly()
@@ -779,7 +783,7 @@ local function stopFly()
 	local hum = getHum()
 	if hum then hum.PlatformStand = false end
 end
-addToggle("Fly", "Volar (WASD + Espacio/Ctrl)", function(on)
+addToggle(pageMove, "Fly", "Volar", "WASD para moverte, Espacio sube y Ctrl baja.", function(on)
 	stopFly()
 	if not on then return end
 	local root, hum = getRoot(), getHum()
@@ -803,10 +807,10 @@ addToggle("Fly", "Volar (WASD + Espacio/Ctrl)", function(on)
 	end)
 	table.insert(connections, flyConn)
 end)
-addSlider("FlySpeed", "Velocidad de vuelo", 20, 120, 10)
+addSlider(pageMove, "FlySpeed", "Velocidad de vuelo", 20, 120, 10)
 
 local noclipConn
-addToggle("Noclip", "Atravesar paredes (noclip)", function(on)
+addToggle(pageMove, "Noclip", "Atravesar paredes", "Noclip: pasas a través de objetos y paredes.", function(on)
 	if noclipConn then noclipConn:Disconnect() noclipConn = nil end
 	if not on then return end
 	noclipConn = RunService.Stepped:Connect(function()
@@ -820,7 +824,7 @@ addToggle("Noclip", "Atravesar paredes (noclip)", function(on)
 	table.insert(connections, noclipConn)
 end)
 
-addToggle("InfJump", "Salto infinito")
+addToggle(pageMove, "InfJump", "Salto infinito", nil)
 connect(UserInputService.JumpRequest, function()
 	if S.InfJump then
 		local hum = getHum()
@@ -829,14 +833,13 @@ connect(UserInputService.JumpRequest, function()
 end)
 
 local antiAfkConn
-addToggle("AntiAFK", "Anti-AFK", function(on)
+addToggle(pageMove, "AntiAFK", "Anti-AFK", "Evita que Roblox te saque por inactividad.", function(on)
 	if antiAfkConn then antiAfkConn:Disconnect() antiAfkConn = nil end
 	if on then
 		pcall(function()
-			local vu = VirtualUser
 			antiAfkConn = LocalPlayer.Idled:Connect(function()
-				vu:CaptureController()
-				vu:ClickButton2(Vector2.new())
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.new())
 			end)
 			table.insert(connections, antiAfkConn)
 		end)
@@ -850,10 +853,9 @@ connect(LocalPlayer.CharacterAdded, function()
 	if S.Fly and toggleSetters.Fly then toggleSetters.Fly(true, true) end
 end)
 
--- Visuales -----------------------------------------------------------------
-addSection("VISUALES")
+--// Extras: visuales ---------------------------------------------------------
 local savedLighting = nil
-addToggle("Fullbright", "Fullbright (sin oscuridad/niebla)", function(on)
+addToggle(pageVisuals, "Fullbright", "Sin oscuridad ni niebla", "Fullbright para ver todo claro, también de noche.", function(on)
 	if on then
 		savedLighting = {
 			Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime,
@@ -873,7 +875,7 @@ addToggle("Fullbright", "Fullbright (sin oscuridad/niebla)", function(on)
 end)
 
 local savedZoom = nil
-addToggle("Zoom", "Zoom de cámara extendido", function(on)
+addToggle(pageVisuals, "Zoom", "Zoom de cámara extendido", nil, function(on)
 	if on then
 		savedZoom = LocalPlayer.CameraMaxZoomDistance
 		LocalPlayer.CameraMaxZoomDistance = 1000
@@ -884,12 +886,11 @@ end)
 
 local espObjects = {}
 local function clearEsp()
-	for obj in pairs(espObjects) do
-		pcall(function() obj:Destroy() end)
-	end
+	for obj in pairs(espObjects) do pcall(function() obj:Destroy() end) end
 	table.clear(espObjects)
 end
-addToggle("ESP", "ESP jugadores (nombre + distancia)", function(on)
+addToggle(pageVisuals, "ESP", "Ver jugadores a través de paredes",
+	"ESP con nombre y distancia de cada jugador.", function(on)
 	clearEsp()
 	if not on then return end
 	task.spawn(function()
@@ -899,35 +900,27 @@ addToggle("ESP", "ESP jugadores (nombre + distancia)", function(on)
 				if player ~= LocalPlayer and player.Character then
 					local head = player.Character:FindFirstChild("Head")
 					local proot = player.Character:FindFirstChild("HumanoidRootPart")
-					if head and proot and not player.Character:FindFirstChild("JustiPlayESP") then
+					if head and proot and not player.Character:FindFirstChild("RoburbiaESP") then
 						local hl = create("Highlight", {
-							Name = "JustiPlayESP",
-							FillColor = CONFIG.Accent,
-							FillTransparency = 0.65,
-							OutlineColor = Color3.new(1, 1, 1),
+							Name = "RoburbiaESP", FillColor = CONFIG.Accent,
+							FillTransparency = 0.65, OutlineColor = Color3.new(1, 1, 1),
 							DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
 						}, player.Character)
 						espObjects[hl] = true
 						local bill = create("BillboardGui", {
-							Name = "JustiPlayESPLabel",
-							Size = UDim2.fromOffset(160, 36),
-							StudsOffset = Vector3.new(0, 2.6, 0),
-							AlwaysOnTop = true,
+							Name = "RoburbiaESPLabel", Size = UDim2.fromOffset(160, 36),
+							StudsOffset = Vector3.new(0, 2.6, 0), AlwaysOnTop = true,
 						}, head)
 						espObjects[bill] = true
 						create("TextLabel", {
-							Name = "Label",
-							Size = UDim2.new(1, 0, 1, 0),
-							BackgroundTransparency = 1,
-							Text = player.DisplayName,
-							TextColor3 = Color3.new(1, 1, 1),
-							TextStrokeTransparency = 0.4,
-							Font = Enum.Font.GothamBold,
-							TextSize = 13,
+							Name = "Label", Size = UDim2.new(1, 0, 1, 0),
+							BackgroundTransparency = 1, Text = player.DisplayName,
+							TextColor3 = Color3.new(1, 1, 1), TextStrokeTransparency = 0.4,
+							Font = Enum.Font.GothamBold, TextSize = 13,
 						}, bill)
 					end
-					if root and proot then
-						local bill = head and head:FindFirstChild("JustiPlayESPLabel")
+					if root and proot and head then
+						local bill = head:FindFirstChild("RoburbiaESPLabel")
 						local label = bill and bill:FindFirstChild("Label")
 						if label then
 							label.Text = string.format("%s · %dm", player.DisplayName,
@@ -942,15 +935,13 @@ addToggle("ESP", "ESP jugadores (nombre + distancia)", function(on)
 	end)
 end)
 
-local promptOriginals = {}
-local promptConn
+local promptOriginals, promptConn = {}, nil
 local function applyInstantPrompt(prompt)
-	if promptOriginals[prompt] == nil then
-		promptOriginals[prompt] = prompt.HoldDuration
-	end
+	if promptOriginals[prompt] == nil then promptOriginals[prompt] = prompt.HoldDuration end
 	prompt.HoldDuration = 0
 end
-addToggle("InstantPrompt", "Interacción instantánea (prompts)", function(on)
+addToggle(pageVisuals, "InstantPrompt", "Interacción instantánea",
+	"Los prompts de mantener presionado se activan al instante.", function(on)
 	if promptConn then promptConn:Disconnect() promptConn = nil end
 	if on then
 		for _, obj in ipairs(workspace:GetDescendants()) do
@@ -969,48 +960,45 @@ addToggle("InstantPrompt", "Interacción instantánea (prompts)", function(on)
 end)
 
 local savedQuality = nil
-addToggle("FpsBoost", "Modo FPS (menos sombras/calidad)", function(on)
+addToggle(pageVisuals, "FpsBoost", "Modo FPS", "Menos sombras y calidad para que corra más fluido.", function(on)
 	local settings = UserSettings():GetService("UserGameSettings")
 	if on then
 		savedQuality = settings.SavedQualityLevel
 		pcall(function() settings.SavedQualityLevel = Enum.SavedQualityLevel.QualityLevel1 end)
 		Lighting.GlobalShadows = false
 	else
-		if savedQuality then
-			pcall(function() settings.SavedQualityLevel = savedQuality end)
-		end
+		if savedQuality then pcall(function() settings.SavedQualityLevel = savedQuality end) end
 		Lighting.GlobalShadows = true
 	end
 end)
 
--- Viaje --------------------------------------------------------------------
-addSection("VIAJE")
+--// Extras: viaje ------------------------------------------------------------
 local savedCFrame = nil
-addButton("Guardar mi posición", function()
+addButton(pageTravel, "Guardar mi posición", function()
 	local root = getRoot()
 	if root then
 		savedCFrame = root.CFrame
 		setStatus("Posición guardada.", Color3.fromRGB(130, 255, 170))
 	end
 end)
-addButton("Teleport a mi posición guardada", function()
+addButton(pageTravel, "Teleport a mi posición guardada", function()
 	local root = getRoot()
 	if root and savedCFrame then root.CFrame = savedCFrame end
 end)
-addButton("Viaje suave (tween) a mi posición", function()
+addButton(pageTravel, "Viaje suave a mi posición", function()
 	local root = getRoot()
 	if root and savedCFrame then
 		local dist = (root.Position - savedCFrame.Position).Magnitude
 		tween(root, math.clamp(dist / 50, 0.5, 12), { CFrame = savedCFrame })
 	end
 end)
-addButton("Teleport al spawn", function()
+addButton(pageTravel, "Teleport al spawn", function()
 	local root = getRoot()
 	local spawn = workspace:FindFirstChildOfClass("SpawnLocation", true)
 	if root and spawn then root.CFrame = spawn.CFrame + Vector3.new(0, 4, 0) end
 end)
 local playerIndex = 0
-addButton("Teleport al siguiente jugador", function()
+addButton(pageTravel, "Teleport al siguiente jugador", function()
 	local others = {}
 	for _, p in ipairs(Players:GetPlayers()) do
 		if p ~= LocalPlayer and p.Character and p.Character:FindFirstChild("HumanoidRootPart") then
@@ -1026,40 +1014,38 @@ addButton("Teleport al siguiente jugador", function()
 		setStatus("Teleport a " .. target.DisplayName)
 	end
 end)
-addButton("Volver a casa / reset suave", function()
+addButton(pageTravel, "Reiniciar personaje (volver a casa)", function()
 	local hum = getHum()
 	if hum then hum.Health = 0 end
 end)
-addButton("Rejoin (mismo servidor)", function()
+addButton(pageTravel, "Rejoin (mismo servidor)", function()
 	TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
 end)
-addButton("Server hop (otro servidor)", function()
+addButton(pageTravel, "Server hop (otro servidor)", function()
 	TeleportService:Teleport(game.PlaceId, LocalPlayer)
 end)
 
--- Auto por prompts (experimental) ------------------------------------------
-addSection("AUTO EXTRA · EXPERIMENTAL")
-create("TextLabel", {
-	LayoutOrder = layoutOrder + 1,
-	Size = UDim2.new(1, 0, 0, 30),
-	BackgroundTransparency = 1,
-	Text = "Busca prompts por palabras clave y los activa. Si no encuentra el texto exacto del juego, no hará nada.",
-	TextColor3 = CONFIG.Muted,
-	Font = Enum.Font.Gotham,
-	TextSize = 11,
-	TextWrapped = true,
-	TextXAlignment = Enum.TextXAlignment.Left,
-}, scroll)
-layoutOrder += 1
-
-addToggle("AutoClaim", "Auto reclamar (diario/regalos/pase)")
-addToggle("AutoBills", "Auto pagar cuentas (bills)")
-addToggle("AutoGarden", "Auto jardín (cosechar/regar/plantar)")
-addToggle("AutoSnow", "Auto palear nieve")
-addToggle("AutoNeeds", "Auto necesidades (comer/dormir/baño)")
-addToggle("AutoServe", "Auto servir pedidos (diner)")
+--// Extras: auto por prompts -------------------------------------------------
+addCard(pageAuto, "Auto extra · experimental",
+	"Busca prompts por palabras clave y los activa. Si el juego usa otros textos, "
+	.. "puede que alguno no dispare y haya que ajustar las palabras.")
+addToggle(pageAuto, "AutoClaim", "Auto reclamar", "Diario, regalos, recompensas y pase.")
+addToggle(pageAuto, "AutoBills", "Auto pagar cuentas", "Paga las cuentas de la casa cuando aparezcan.")
+addToggle(pageAuto, "AutoGarden", "Auto jardín", "Cosechar, regar, plantar y preparar la tierra.")
+addToggle(pageAuto, "AutoSnow", "Auto palear nieve", "Palear montones de nieve de invierno.")
+addToggle(pageAuto, "AutoNeeds", "Auto necesidades", "Comer, dormir, ducha y baño cuando se pueda.")
+addToggle(pageAuto, "AutoServe", "Auto servir pedidos", "Servir pedidos y entregar en el restaurante.")
 
 local AUTO_KEYWORDS = {
+	AutoDelivery = { "deliver", "delivery", "parcel", "package", "entregar", "paquete", "reparto" },
+	AutoFish = { "fish", "fishing", "cast", "reel", "pescar", "pesca" },
+	AutoCook = { "cook", "flip", "stove", "oven", "cocinar", "cocina" },
+	AutoFlorist = { "flower", "bouquet", "florist", "flor", "ramo" },
+	AutoToymaker = { "toy", "wrap", "workshop", "juguete", "envolver" },
+	AutoMarket = { "register", "cart", "mop", "spill", "checkout", "carrito", "limpiar" },
+	AutoPaint = { "paint", "canvas", "pintar", "lienzo" },
+	AutoSell = { "sell", "vender", "venta" },
+	AutoNanny = { "nanny", "baby", "toddler", "niñera", "bebe", "niño" },
 	AutoClaim = { "claim", "daily", "gift", "reward", "bonus", "reclamar", "regalo" },
 	AutoBills = { "bill", "pay", "cuenta", "pagar" },
 	AutoGarden = { "harvest", "water", "plant", "till", "cosechar", "regar", "plantar" },
@@ -1068,11 +1054,6 @@ local AUTO_KEYWORDS = {
 	AutoServe = { "serve", "deliver order", "tip", "servir", "entregar pedido" },
 }
 local promptCooldown = {}
-
-local function promptText(prompt)
-	return string.lower((prompt.ActionText or "") .. " " .. (prompt.ObjectText or "") .. " " .. prompt.Name)
-end
-
 task.spawn(function()
 	while gui.Parent do
 		task.wait(1.4)
@@ -1083,12 +1064,19 @@ task.spawn(function()
 		if #active == 0 then continue end
 		local root = getRoot()
 		if not root then continue end
-
+		-- El reloj del turno se pausa quieto: muévete un poco entre acciones
+		if S.KeepMoving then
+			local hum = getHum()
+			if hum then
+				local tNow = os.clock()
+				hum:Move(Vector3.new(math.sin(tNow * 2), 0, math.cos(tNow * 2)), false)
+			end
+		end
 		local best, bestDist = nil, math.huge
 		for _, obj in ipairs(workspace:GetDescendants()) do
 			if obj:IsA("ProximityPrompt") and obj.Enabled and obj.Parent and obj.Parent:IsA("BasePart") then
 				if (promptCooldown[obj] or 0) > os.clock() then continue end
-				local text = promptText(obj)
+				local text = string.lower((obj.ActionText or "") .. " " .. (obj.ObjectText or "") .. " " .. obj.Name)
 				local matches = false
 				for _, words in ipairs(active) do
 					for _, word in ipairs(words) do
@@ -1098,13 +1086,10 @@ task.spawn(function()
 				end
 				if matches then
 					local dist = (root.Position - obj.Parent.Position).Magnitude
-					if dist < bestDist and dist < 400 then
-						best, bestDist = obj, dist
-					end
+					if dist < bestDist and dist < 400 then best, bestDist = obj, dist end
 				end
 			end
 		end
-
 		if best then
 			promptCooldown[best] = os.clock() + 6
 			local target = best.Parent.Position
@@ -1125,37 +1110,12 @@ task.spawn(function()
 	end
 end)
 
--- Sesión -------------------------------------------------------------------
-addSection("SESIÓN")
-addButton("Detener todos los extras", function()
-	for key, setter in pairs(toggleSetters) do
-		if type(S[key]) == "boolean" and S[key] then setter(false, true) end
-	end
-	setStatus("Extras detenidos.")
-end)
-
-local CONFIG_FILE = "justiplay_roburbia_extras.json"
-addButton("Guardar configuración", function()
-	if type(writefile) ~= "function" then
-		setStatus("Este entorno no permite guardar archivos.", Color3.fromRGB(255, 120, 120))
-		return
-	end
-	writefile(CONFIG_FILE, HttpService:JSONEncode(S))
-	setStatus("Configuración guardada.", Color3.fromRGB(130, 255, 170))
-end)
-addButton("Cargar configuración guardada", function()
-	if type(readfile) ~= "function" or type(isfile) ~= "function" or not isfile(CONFIG_FILE) then
-		setStatus("No hay configuración guardada.", Color3.fromRGB(255, 120, 120))
-		return
-	end
-	local data = HttpService:JSONDecode(readfile(CONFIG_FILE))
-	for key, value in pairs(data) do
-		if toggleSetters[key] then toggleSetters[key](value, true) end
-	end
-	setStatus("Configuración cargada.", Color3.fromRGB(130, 255, 170))
-end)
-
--- Telemetría genérica: leaderstats / atributos / valores conocidos
+--// Extras: sesión -----------------------------------------------------------
+local telemetryCard = addCard(pageSession, "Telemetría", "Buscando datos…")
+local telemetryLabel = nil
+for _, obj in ipairs(telemetryCard:GetChildren()) do
+	if obj:IsA("TextLabel") and obj.LayoutOrder == 2 then telemetryLabel = obj end
+end
 task.spawn(function()
 	local wanted = { "coins", "money", "cash", "level", "xp", "hunger", "energy", "hygiene", "bladder", "fun", "comfort", "mood" }
 	while gui.Parent do
@@ -1185,20 +1145,43 @@ task.spawn(function()
 		end
 		scan(LocalPlayer:FindFirstChild("leaderstats"))
 		scan(LocalPlayer)
-		if #found > 0 then
-			telemetry.Text = "Telemetría · " .. table.concat(found, "  ·  ", 1, math.min(#found, 6))
-		else
-			telemetry.Text = "Telemetría: el juego no expone monedas/nivel/necesidades con nombres detectables."
+		if telemetryLabel then
+			if #found > 0 then
+				telemetryLabel.Text = table.concat(found, "  ·  ", 1, math.min(#found, 6))
+			else
+				telemetryLabel.Text = "El juego no expone monedas/nivel/necesidades con nombres detectables."
+			end
 		end
 		task.wait(2)
 	end
 end)
 
-for _, obj in ipairs(extrasPanel:GetDescendants()) do
-	if obj:IsA("GuiObject") then obj.ZIndex = 100000 end
-end
-extrasPanel.ZIndex = 100000
-extrasBtn.ZIndex = 100000
+addButton(pageSession, "Detener todos los extras", function()
+	for key, setter in pairs(toggleSetters) do
+		if type(S[key]) == "boolean" and S[key] then setter(false, true) end
+	end
+	setStatus("Extras detenidos.")
+end)
+local CONFIG_FILE = "roburbia_hub_config.json"
+addButton(pageSession, "Guardar configuración", function()
+	if type(writefile) ~= "function" then
+		setStatus("Este entorno no permite guardar archivos.", Color3.fromRGB(255, 120, 120))
+		return
+	end
+	writefile(CONFIG_FILE, HttpService:JSONEncode(S))
+	setStatus("Configuración guardada.", Color3.fromRGB(130, 255, 170))
+end)
+addButton(pageSession, "Cargar configuración guardada", function()
+	if type(readfile) ~= "function" or type(isfile) ~= "function" or not isfile(CONFIG_FILE) then
+		setStatus("No hay configuración guardada.", Color3.fromRGB(255, 120, 120))
+		return
+	end
+	local data = HttpService:JSONDecode(readfile(CONFIG_FILE))
+	for key, value in pairs(data) do
+		if toggleSetters[key] then toggleSetters[key](value, true) end
+	end
+	setStatus("Configuración cargada.", Color3.fromRGB(130, 255, 170))
+end)
 
 cleanupExtras = function()
 	for key, setter in pairs(toggleSetters) do
@@ -1210,105 +1193,149 @@ cleanupExtras = function()
 	clearEsp()
 end
 
-
---// Loader: misma idea que el original, con estado y errores claros --------
-local loading = false
-
-local function fetchWinner()
-	local winner, winnerUrl = nil, nil
-	local launched, finished = 0, 0
-	local t0 = os.clock()
-
-	while not winner and (os.clock() - t0) < CONFIG.Timeout do
-		if launched < #CONFIG.Urls
-			and (launched == 0 or finished >= launched or (os.clock() - t0) >= launched * CONFIG.Stagger) then
-			launched += 1
-			local url = CONFIG.Urls[launched]
-			local index = launched
-			setStatus(string.format("Probando espejo %d de %d…", index, #CONFIG.Urls))
-			setProgress(0.15 + 0.55 * (index / #CONFIG.Urls))
-			task.spawn(function()
-				local ok, source = pcall(function()
-					return game:HttpGet(url)
-				end)
-				if ok and type(source) == "string" and #source > 200
-					and not string.find(string.lower(string.sub(source, 1, 256)), "rate limit", 1, true) then
-					if not winner then
-						winner, winnerUrl = source, url
-					end
-				end
-				finished += 1
-			end)
-		end
-		if launched >= #CONFIG.Urls and finished >= launched then
-			break
-		end
-		task.wait(0.05)
-	end
-
-	return winner, winnerUrl
+--// Diagnóstico: volcado de remotos, prompts y valores ----------------------
+local diagCard = addCard(pageDiag, "Diagnóstico de Roburbia",
+	"Esto lee TU servidor en vivo: remotos, prompts con su texto y posición, "
+	.. "y valores de tu jugador. Con ese volcado se ajusta cada trabajo a los "
+	.. "remotos exactos, sin adivinar.")
+local diagLabel = nil
+for _, obj in ipairs(diagCard:GetChildren()) do
+	if obj:IsA("TextLabel") and obj.LayoutOrder == 2 then diagLabel = obj end
 end
 
-local function load()
-	if loading then return end
-	loading = true
-	loadBtn.Text = "Cargando…"
-	loadBtn.Active = false
-	setProgress(0.1)
-	guisBeforeLoad = snapshotGuis()
-
-	local source, url = fetchWinner()
-
-	if not source then
-		loading = false
-		loadBtn.Text = "Reintentar"
-		loadBtn.Active = true
-		setProgress(0)
-		setStatus("No respondió ningún espejo en " .. CONFIG.Timeout .. " s. Revisa tu conexión y reintenta.",
-			Color3.fromRGB(255, 120, 120))
-		return
+local function buildDump()
+	local lines = {}
+	table.insert(lines, "== ROBURBIA DUMP ==")
+	table.insert(lines, "PlaceId=" .. tostring(game.PlaceId) .. " GameId=" .. tostring(game.GameId))
+	table.insert(lines, "")
+	table.insert(lines, "-- Remotos (ReplicatedStorage) --")
+	local rs = game:GetService("ReplicatedStorage")
+	local remoteCount = 0
+	for _, obj in ipairs(rs:GetDescendants()) do
+		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+			remoteCount += 1
+			table.insert(lines, obj.ClassName .. "  " .. obj:GetFullName())
+		end
 	end
-
-	setStatus("Descargado. Ejecutando…")
-	setProgress(0.85)
-
-	local chunk, compileErr = loadstring(source)
-	if not chunk then
-		loading = false
-		loadBtn.Text = "Reintentar"
-		loadBtn.Active = true
-		setProgress(0)
-		setStatus("El código descargado no compiló: " .. tostring(compileErr),
-			Color3.fromRGB(255, 120, 120))
-		return
+	table.insert(lines, "Total remotos: " .. remoteCount)
+	table.insert(lines, "")
+	table.insert(lines, "-- ProximityPrompts (workspace) --")
+	local promptCount = 0
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") then
+			promptCount += 1
+			local pos = obj.Parent and obj.Parent:IsA("BasePart") and obj.Parent.Position or Vector3.zero
+			table.insert(lines, string.format("Prompt  Action=%q Object=%q  %s  pos=%s",
+				obj.ActionText or "", obj.ObjectText or "", obj:GetFullName(), tostring(pos)))
+			if promptCount >= 300 then
+				table.insert(lines, "... (cortado en 300 prompts)")
+				break
+			end
+		end
 	end
-
-	local ok, runErr = pcall(chunk)
-	loading = false
-	loadBtn.Active = true
-
-	if not ok then
-		loadBtn.Text = "Reintentar"
-		setProgress(0)
-		setStatus("Error al ejecutar: " .. tostring(runErr), Color3.fromRGB(255, 120, 120))
-		return
+	table.insert(lines, "Total prompts mostrados: " .. promptCount)
+	table.insert(lines, "")
+	table.insert(lines, "-- Valores del jugador --")
+	for _, obj in ipairs(LocalPlayer:GetDescendants()) do
+		if obj:IsA("ValueBase") then
+			table.insert(lines, obj.ClassName .. "  " .. obj:GetFullName() .. " = " .. tostring(obj.Value))
+		end
 	end
-
-	refreshLoadedGuis()
-	loadBtn.Text = "Cargar de nuevo"
-	setProgress(1)
-	setStatus("¡Listo! Cargado correctamente. Me minimizo al círculo; la X cierra todo.",
-		Color3.fromRGB(130, 255, 170))
-	task.wait(1.1)
-	if gui.Parent then
-		minimize()
+	for name, value in pairs(LocalPlayer:GetAttributes()) do
+		table.insert(lines, "Attribute  " .. name .. " = " .. tostring(value))
 	end
+	table.insert(lines, "")
+	table.insert(lines, "-- Workspace (primer nivel) --")
+	for _, obj in ipairs(workspace:GetChildren()) do
+		table.insert(lines, obj.ClassName .. "  " .. obj.Name)
+	end
+	return table.concat(lines, "\n")
 end
 
-connect(loadBtn.MouseButton1Click, function()
-	task.spawn(load)
+addButton(pageDiag, "Copiar diagnóstico al portapapeles", function()
+	local dump = buildDump()
+	if type(setclipboard) == "function" then
+		setclipboard(dump)
+		if diagLabel then diagLabel.Text = "Diagnóstico copiado (" .. #dump .. " caracteres). Pégamelo en el chat." end
+		setStatus("Diagnóstico copiado. Pégamelo en el chat.", Color3.fromRGB(130, 255, 170))
+	else
+		if diagLabel then diagLabel.Text = "Tu executor no tiene setclipboard. Usa Guardar diagnóstico." end
+	end
+end)
+addButton(pageDiag, "Guardar diagnóstico en archivo", function()
+	local dump = buildDump()
+	if type(writefile) == "function" then
+		writefile("roburbia_dump.txt", dump)
+		if diagLabel then diagLabel.Text = "Guardado como roburbia_dump.txt (" .. #dump .. " caracteres)." end
+		setStatus("Diagnóstico guardado en roburbia_dump.txt", Color3.fromRGB(130, 255, 170))
+	else
+		if diagLabel then diagLabel.Text = "Tu executor no permite guardar archivos." end
+	end
+end)
+addButton(pageDiag, "Ver resumen rápido aquí", function()
+	local rs = game:GetService("ReplicatedStorage")
+	local remotes, prompts = 0, 0
+	for _, obj in ipairs(rs:GetDescendants()) do
+		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then remotes += 1 end
+	end
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") then prompts += 1 end
+	end
+	if diagLabel then
+		diagLabel.Text = string.format("PlaceId %s · %d remotos · %d prompts en este servidor.",
+			tostring(game.PlaceId), remotes, prompts)
+	end
 end)
 
-if CONFIG.AutoLoad then
-	task.delay(0.5, load)
+-- Antidesmayo / recuperación
+task.spawn(function()
+	while gui.Parent do
+		task.wait(1)
+		local hum = getHum()
+		if hum and hum.Health > 0 and hum.Health < hum.MaxHealth * 0.35 then
+			if S.AntiFaint then
+				hum.Sit = true
+				setStatus("Salud baja: sentado para recuperar (antidesmayo).",
+					Color3.fromRGB(255, 200, 120))
+			end
+			if S.AutoRecover then
+				local backpack = LocalPlayer:FindFirstChild("Backpack")
+				if backpack then
+					for _, tool in ipairs(backpack:GetChildren()) do
+						local name = string.lower(tool.Name)
+						if tool:IsA("Tool") and (string.find(name, "food", 1, true)
+							or string.find(name, "eat", 1, true)
+							or string.find(name, "snack", 1, true)
+							or string.find(name, "comida", 1, true)) then
+							hum:EquipTool(tool)
+							task.wait(0.3)
+							pcall(function() tool:Activate() end)
+							break
+						end
+					end
+				end
+				hum.Sit = true
+			end
+		end
+	end
+end)
+
+-- Botón principal de Información: detener todo
+connect(loadBtn.MouseButton1Click, function()
+	for key, setter in pairs(toggleSetters) do
+		if type(S[key]) == "boolean" and S[key] then setter(false, true) end
+	end
+	setProgress(0)
+	setStatus("Todas las automatizaciones detenidas.")
+end)
+
+selectPage("Información")
+setProgress(1)
+for _, obj in ipairs(gui:GetDescendants()) do
+	if obj:IsA("GuiObject") then obj.ZIndex = 100000 end
 end
+main.ZIndex = 100000
+circle.ZIndex = 100001
+minimizeBtn.ZIndex = 100002
+maximizeBtn.ZIndex = 100002
+closeBtn.ZIndex = 100002
