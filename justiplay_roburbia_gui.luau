@@ -1,6 +1,6 @@
 --!nonstrict
 --[[
-	Roburbia · Hub propio en español  (v14, independiente, Auto Mercado real)
+	Roburbia · Hub propio en español  (v17, independiente, fantasma + salida sin terminar)
 	------------------------------------------------------------
 	Este script YA NO carga JustiPlay ni depende de él.
 	Ventana con la misma forma: barra lateral oscura con pestañas,
@@ -215,7 +215,7 @@ create("TextLabel", {
 	Size = UDim2.new(1, -20, 0, 18),
 	Position = UDim2.fromOffset(18, 42),
 	BackgroundTransparency = 1,
-	Text = "tu hub en español · v14",
+	Text = "tu hub en español · v17",
 	Font = Enum.Font.Gotham,
 	TextSize = 12,
 	TextColor3 = CONFIG.Muted,
@@ -378,7 +378,7 @@ end
 local toggleSetters = {}
 local S = {
 	AutoDelivery = false, AutoFish = false, AutoCook = false,
-	AutoFlorist = false, AutoToymaker = false, AutoMarket = false,
+	AutoFlorist = false, AutoToymaker = false, AutoMarket = false, GhostMarket = false,
 	AutoPaint = false, AutoSell = false, AutoNanny = false,
 	AntiFaint = false, AutoRecover = false, KeepMoving = true,
 	NannyBudget = 500,
@@ -1170,9 +1170,7 @@ local function marketTime()
 end
 local function findMarketSpills()
 	local spills = {}
-	local folder = workspace:FindFirstChild("MarketJob")
-	if not folder then return spills end
-	for _, obj in ipairs(folder:GetDescendants()) do
+	for _, obj in ipairs(workspace:GetDescendants()) do
 		local id = obj:GetAttribute("Id") or obj:GetAttribute("StainId")
 			or obj:GetAttribute("SpillId") or obj:GetAttribute("Index")
 		local lname = string.lower(obj.Name)
@@ -1202,11 +1200,19 @@ task.spawn(function()
 		if not remote or not root then continue end
 		local spills = findMarketSpills()
 		if #spills == 0 then
-			-- Sin manchas visibles: pide trapeador y espera la siguiente
+			-- Sin manchas visibles en el cliente: barrido de ids.
+			-- En la captura las manchas eran 68, 69 y 71, ids seguidos
+			-- del servidor, así que se prueba el rango completo.
 			pcall(function()
+				remote:FireServer("Tool", "Carry", marketTime(), nil)
 				remote:FireServer("Tool", "Mop", marketTime(), root.CFrame)
 			end)
-			task.wait(2)
+			for id = 1, 160 do
+				if not S.AutoMarket or not gui.Parent then break end
+				pcall(function() remote:FireServer("Scrub", id, 4095) end)
+				task.wait(0.05)
+			end
+			task.wait(1.5)
 			continue
 		end
 		for _, spill in ipairs(spills) do
@@ -1231,27 +1237,90 @@ task.spawn(function()
 		end
 	end
 end)
+
+addToggle(pageMarket, "GhostMarket", "Modo fantasma (prueba, desde casa)",
+	"Manda la limpieza del mercado estés donde estés y vigila tus ganancias. "
+	.. "Si el servidor revisa tu ubicación, no pagará; si no revisa, paga sin ir.")
+task.spawn(function()
+	local lastEarnings = nil
+	while gui.Parent do
+		task.wait(0.5)
+		if not S.GhostMarket then
+			lastEarnings = nil
+			continue
+		end
+		local remote = marketRemote()
+		local root = getRoot()
+		if not remote or not root then continue end
+		local earnings = LocalPlayer:GetAttribute("JobShiftEarnings")
+		if type(earnings) == "number" then
+			if lastEarnings and earnings > lastEarnings then
+				setStatus("¡Fantasma pagando! Ganancias del turno: $" .. earnings,
+					Color3.fromRGB(130, 255, 170))
+			end
+			lastEarnings = earnings
+		end
+		pcall(function()
+			remote:FireServer("Tool", "Carry", marketTime(), nil)
+			remote:FireServer("Tool", "Mop", marketTime(), root.CFrame)
+			local level = rs:FindFirstChild("LevelSystem")
+			local active = level and level:FindFirstChild("Remotes")
+				and level.Remotes:FindFirstChild("Active")
+			if active then active:FireServer() end
+		end)
+		for id = 1, 160 do
+			if not S.GhostMarket or not gui.Parent then break end
+			pcall(function() remote:FireServer("Scrub", id, 4095) end)
+			task.wait(0.05)
+		end
+		task.wait(1)
+	end
+end)
+
+
+addButton(pageMarket, "Salir sin terminar turno (teleport)", function()
+	local root = getRoot()
+	local spawn = workspace:FindFirstChildOfClass("SpawnLocation", true)
+	if root and spawn then
+		root.CFrame = spawn.CFrame + Vector3.new(0, 4, 0)
+	end
+	task.delay(1.5, function()
+		local shift = LocalPlayer:GetAttribute("JobShift")
+		if shift and shift ~= "" then
+			setStatus("Sigues en turno (" .. tostring(shift) .. ") fuera del mercado. "
+				.. "Activa Modo fantasma.", Color3.fromRGB(130, 255, 170))
+		else
+			setStatus("El juego te terminó el turno al salir. El fantasma así no va; "
+				.. "habrá que capturar cómo se inicia el turno por remoto.",
+				Color3.fromRGB(255, 180, 120))
+		end
+	end)
+end)
+
 addButton(pageMarket, "Volcar objetos del mercado al registro", function()
-	local folder = workspace:FindFirstChild("MarketJob")
-	table.insert(spyLog, { line = "MARCA  volcado de objetos de Workspace.MarketJob", count = 1 })
-	if not folder then
-		table.insert(spyLog, { line = "Workspace.MarketJob no existe en este servidor", count = 1 })
-	else
-		local n = 0
-		for _, obj in ipairs(folder:GetDescendants()) do
+	table.insert(spyLog, { line = "MARCA  volcado de objetos spill/stain/cart/mop en workspace", count = 1 })
+	local n = 0
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		local lname = string.lower(obj.Name)
+		if string.find(lname, "spill", 1, true) or string.find(lname, "stain", 1, true)
+			or string.find(lname, "cart", 1, true) or string.find(lname, "mop", 1, true)
+			or string.find(lname, "market", 1, true) then
 			n += 1
 			if n > 250 then break end
 			local attrs = {}
 			for k, v in pairs(obj:GetAttributes()) do
 				table.insert(attrs, k .. "=" .. tostring(v))
 			end
+			local pos = ""
+			if obj:IsA("BasePart") then pos = " pos=" .. tostring(obj.Position) end
 			table.insert(spyLog, {
-				line = obj:GetFullName() .. " [" .. obj.ClassName .. "]"
+				line = obj:GetFullName() .. " [" .. obj.ClassName .. "]" .. pos
 					.. (#attrs > 0 and (" attrs: " .. table.concat(attrs, ", ")) or ""),
 				count = 1,
 			})
 		end
 	end
+	table.insert(spyLog, { line = "MARCA  fin del volcado, objetos: " .. n, count = 1 })
 	setStatus("Objetos del mercado en el registro: expórtalo desde Espía de remotos.",
 		Color3.fromRGB(130, 255, 170))
 end)
