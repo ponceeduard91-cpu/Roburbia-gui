@@ -1,6 +1,6 @@
 --!nonstrict
 --[[
-	Roburbia · Hub propio en español  (v10, independiente, exportar registro)
+	Roburbia · Hub propio en español  (v13, independiente, espía fuerte + servidor, sin filtro, con marcas de diagnóstico)
 	------------------------------------------------------------
 	Este script YA NO carga JustiPlay ni depende de él.
 	Ventana con la misma forma: barra lateral oscura con pestañas,
@@ -215,7 +215,7 @@ create("TextLabel", {
 	Size = UDim2.new(1, -20, 0, 18),
 	Position = UDim2.fromOffset(18, 42),
 	BackgroundTransparency = 1,
-	Text = "tu hub en español · v10",
+	Text = "tu hub en español · v13",
 	Font = Enum.Font.Gotham,
 	TextSize = 12,
 	TextColor3 = CONFIG.Muted,
@@ -383,7 +383,7 @@ local S = {
 	AntiFaint = false, AutoRecover = false, KeepMoving = true,
 	NannyBudget = 500,
 	AutoTrash = false, AutoVacuum = false, AutoLaundry = false,
-	AutoGym = false, AutoPizza = false, Spy = false, SpyJobsOnly = true,
+	AutoGym = false, AutoPizza = false, Spy = false, SpyJobsOnly = false, SpyStrong = false,
 	WalkSpeed = false, Speed = 32,
 	Jump = false, JumpPower = 80,
 	Fly = false, FlySpeed = 50,
@@ -1402,9 +1402,12 @@ local function serializeArg(value, depth)
 	if kind == "number" or kind == "boolean" then return tostring(value) end
 	if kind == "Instance" then return "<" .. value:GetFullName() .. ">" end
 	if kind == "table" and depth < 2 then
+		local keys = {}
+		for k in pairs(value) do table.insert(keys, k) end
+		table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
 		local parts = {}
-		for k, v in pairs(value) do
-			table.insert(parts, tostring(k) .. "=" .. serializeArg(v, depth + 1))
+		for _, k in ipairs(keys) do
+			table.insert(parts, tostring(k) .. "=" .. serializeArg(value[k], depth + 1))
 			if #parts >= 12 then break end
 		end
 		return "{" .. table.concat(parts, ", ") .. "}"
@@ -1421,7 +1424,13 @@ local SPY_JOB_SYSTEMS = {
 	"BakeryCounter", "GymSystem", "IronleafGym", "StarterGift",
 	"CommunityGift", "NeedsPass", "InventorySystem", "LifeSystem",
 }
+local function logMarker(text)
+	table.insert(spyLog, { line = "MARCA  " .. text, count = 1, at = os.clock() })
+	if #spyLog > 500 then table.remove(spyLog, 1) end
+end
+
 local function logRemoteCall(self, method, ...)
+	if typeof(self) ~= "Instance" then return end
 	local fullName = self:GetFullName()
 	if S.SpyJobsOnly then
 		local relevant = false
@@ -1439,12 +1448,18 @@ local function logRemoteCall(self, method, ...)
 		parts[i] = serializeArg(args[i])
 	end
 	local line = string.format("%s  %s(%s)", fullName, method, table.concat(parts, ", "))
-	-- Un auto-farm repite la misma llamada: se agrupa con contador
+	-- La misma llamada puede llegar dos veces seguidas (método seguro +
+	-- método fuerte): si es idéntica y casi al mismo instante, es una sola.
+	-- Un auto-farm que repite de verdad se agrupa con contador.
+	local now = os.clock()
 	local last = spyLog[#spyLog]
-	if last and last.line == line then
+	if last and last.line == line and last.at and (now - last.at) < 0.05 then
+		return
+	elseif last and last.line == line then
 		last.count += 1
+		last.at = now
 	else
-		table.insert(spyLog, { line = line, count = 1 })
+		table.insert(spyLog, { line = line, count = 1, at = now })
 		if #spyLog > 500 then table.remove(spyLog, 1) end
 	end
 end
@@ -1489,7 +1504,61 @@ local function hookSpy()
 		if type(newcclosure) == "function" then wrapper = newcclosure(wrapper) end
 		hookfunction(originalInvoke, wrapper)
 	end
+	-- Además escucha lo que el SERVIDOR manda de vuelta en los remotos
+	-- de trabajos: eso revela tareas, pagos y estados aunque la llamada
+	-- del cliente no se alcance a ver.
+	local serverListeners = 0
+	for _, obj in ipairs(rs:GetDescendants()) do
+		if obj:IsA("RemoteEvent") then
+			local fullName = obj:GetFullName()
+			local relevant = false
+			for _, system in ipairs(SPY_JOB_SYSTEMS) do
+				if string.find(fullName, system, 1, true) then
+					relevant = true
+					break
+				end
+			end
+			if relevant then
+				serverListeners += 1
+				local remote = obj
+				connect(remote.OnClientEvent, function(...)
+					if S.Spy then
+						pcall(logRemoteCall, remote, "OnClientEvent (servidor -> ti)", ...)
+					end
+				end)
+			end
+		end
+	end
 	spyHooked = true
+	logMarker(string.format(
+		"método seguro enganchado (hookfunction ok, %d escuchas del servidor)",
+		serverListeners))
+	return true
+end
+
+-- Método fuerte: __namecall mínimo. Es el que sí ve las llamadas del
+-- otro script, pero en algunos executors rompe interacciones; por eso
+-- va aparte, apagado por defecto. Si el juego se traba, reentra al
+-- servidor para limpiarlo.
+local spyStrongHooked = false
+local function hookSpyStrong()
+	if spyStrongHooked then return true end
+	if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+		return false
+	end
+	local oldNamecall
+	local handler = function(self, ...)
+		local method = getnamecallmethod()
+		if S.Spy and S.SpyStrong
+			and (method == "FireServer" or method == "InvokeServer") then
+			pcall(logRemoteCall, self, method, ...)
+		end
+		return oldNamecall(self, ...)
+	end
+	if type(newcclosure) == "function" then handler = newcclosure(handler) end
+	oldNamecall = hookmetamethod(game, "__namecall", handler)
+	spyStrongHooked = true
+	logMarker("método fuerte enganchado (__namecall ok)")
 	return true
 end
 
@@ -1553,6 +1622,7 @@ addToggle(pageSpy, "Spy", "Espiar remotos", "Registra lo que tu cliente manda al
 		end
 		setStatus("El espía no está soportado en este executor.", Color3.fromRGB(255, 120, 120))
 	elseif on then
+		logMarker("espía activado; esperando llamadas del otro script")
 		setStatus("Espía activo. Me minimizo para no taparte el juego: haz una acción del trabajo a mano y luego toca el círculo R para copiar el registro.",
 			Color3.fromRGB(130, 255, 170))
 		task.delay(0.8, function()
@@ -1561,7 +1631,34 @@ addToggle(pageSpy, "Spy", "Espiar remotos", "Registra lo que tu cliente manda al
 	end
 end)
 addToggle(pageSpy, "SpyJobsOnly", "Solo remotos de trabajos",
-	"Apágalo si quieres grabar absolutamente todo lo que se manda.")
+	"Déjalo APAGADO en la primera captura: así nada queda filtrado si el otro script usa un remoto genérico.")
+addToggle(pageSpy, "SpyStrong", "Método fuerte (captura al otro script)",
+	"Actívalo junto con Espiar remotos. Si el juego se traba y solo puedes caminar, reentra al servidor.",
+	function(on)
+		if on then
+			if not hookSpy() or not hookSpyStrong() then
+				if spyLabel then
+					spyLabel.Text = "Tu executor no soporta el método fuerte."
+				end
+				setStatus("Método fuerte no soportado en este executor.",
+					Color3.fromRGB(255, 120, 120))
+			else
+				setStatus("Método fuerte activo. Me minimizo: deja trabajar al otro script.",
+					Color3.fromRGB(130, 255, 170))
+				task.delay(0.8, function()
+					if gui.Parent then minimize() end
+				end)
+			end
+		end
+	end)
+addButton(pageSpy, "Probar registro (línea de prueba)", function()
+	table.insert(spyLog, { line = "PRUEBA  el registro y la exportación funcionan", count = 1 })
+	spyBox.Text = spyText()
+	if spyLabel then
+		spyLabel.Text = "Línea de prueba agregada. Si la ves en la caja, el registro funciona; "
+			.. "lo que falta es capturar llamadas reales."
+	end
+end)
 addButton(pageSpy, "Copiar registro del espía", function()
 	if #spyLog == 0 then
 		if spyLabel then spyLabel.Text = "Registro vacío: activa el espía y haz una acción primero." end
