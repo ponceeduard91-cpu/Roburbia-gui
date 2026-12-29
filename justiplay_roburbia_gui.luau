@@ -1,6 +1,6 @@
 --!nonstrict
 --[[
-	Roburbia · Hub propio en español  (v13, independiente, espía fuerte + servidor, sin filtro, con marcas de diagnóstico)
+	Roburbia · Hub propio en español  (v14, independiente, Auto Mercado real)
 	------------------------------------------------------------
 	Este script YA NO carga JustiPlay ni depende de él.
 	Ventana con la misma forma: barra lateral oscura con pestañas,
@@ -215,7 +215,7 @@ create("TextLabel", {
 	Size = UDim2.new(1, -20, 0, 18),
 	Position = UDim2.fromOffset(18, 42),
 	BackgroundTransparency = 1,
-	Text = "tu hub en español · v13",
+	Text = "tu hub en español · v14",
 	Font = Enum.Font.Gotham,
 	TextSize = 12,
 	TextColor3 = CONFIG.Muted,
@@ -728,7 +728,8 @@ jobPage(pageToymaker, "Fabricante de juguetes",
 	{ "toyworkshopjob", "toyworkshop", "toy", "juguete" })
 addCard(pageMarket, "Mercado",
 	"Trabajo en la tienda: atender, devolver carritos y limpiar derrames.")
-addToggle(pageMarket, "AutoMarket", "Mercado automático", "Atender, carritos y limpieza.")
+addToggle(pageMarket, "AutoMarket", "Mercado automático (real)",
+	"Limpia manchas con el remoto real MarketJob: Tool Mop + Scrub por mancha. Inicia tu turno primero.")
 addToggle(pageMarket, "AutoSell", "Venta automática", "Vender lo que lleves en la canasta o inventario.")
 addButton(pageMarket, "Ir a la zona de trabajo", function()
 	goToStation({ "marketjob", "marketshop", "market", "mercado" }, "Mercado")
@@ -1082,7 +1083,6 @@ local AUTO_KEYWORDS = {
 	AutoCook = { "cook", "flip", "stove", "oven", "cocinar", "cocina" },
 	AutoFlorist = { "flower", "bouquet", "florist", "flor", "ramo" },
 	AutoToymaker = { "toy", "wrap", "workshop", "juguete", "envolver" },
-	AutoMarket = { "register", "cart", "mop", "spill", "checkout", "carrito", "limpiar" },
 	AutoPaint = { "paint", "canvas", "pintar", "lienzo" },
 	AutoSell = { "sell", "vender", "venta" },
 	AutoNanny = { "nanny", "baby", "toddler", "niñera", "bebe", "niño" },
@@ -1153,6 +1153,107 @@ task.spawn(function()
 			end
 		end
 	end
+end)
+
+
+--// Mercado real (capturado con el espía, 2026-12-28) -----------------------
+-- El funcional usa: MarketJob.Remote:FireServer("Tool","Carry",tiempo,nil),
+-- ("Tool","Mop",tiempo,CFrame), ("Tool","Fetch",tiempo,nil), ("Release")
+-- y ("Scrub", idMancha, mascara) repetido. Aquí va lo mismo, propio.
+local function marketRemote()
+	local folder = rs:FindFirstChild("MarketJob")
+	return folder and folder:FindFirstChild("Remote")
+end
+local function marketTime()
+	local ok, now = pcall(function() return workspace:GetServerTimeNow() end)
+	return ok and now or os.time()
+end
+local function findMarketSpills()
+	local spills = {}
+	local folder = workspace:FindFirstChild("MarketJob")
+	if not folder then return spills end
+	for _, obj in ipairs(folder:GetDescendants()) do
+		local id = obj:GetAttribute("Id") or obj:GetAttribute("StainId")
+			or obj:GetAttribute("SpillId") or obj:GetAttribute("Index")
+		local lname = string.lower(obj.Name)
+		if type(id) == "number"
+			or string.find(lname, "spill", 1, true)
+			or string.find(lname, "stain", 1, true) then
+			local part = obj:IsA("BasePart") and obj
+				or obj:FindFirstChildWhichIsA("BasePart", true)
+			if part then
+				table.insert(spills, {
+					id = type(id) == "number" and id or tonumber(string.match(obj.Name, "%d+")),
+					part = part,
+					name = obj.Name,
+				})
+			end
+		end
+	end
+	return spills
+end
+task.spawn(function()
+	local masks = { 4095, 511, 127, 2048, 1024, 512, 256, 128, 64 }
+	while gui.Parent do
+		task.wait(0.6)
+		if not S.AutoMarket then continue end
+		local remote = marketRemote()
+		local root = getRoot()
+		if not remote or not root then continue end
+		local spills = findMarketSpills()
+		if #spills == 0 then
+			-- Sin manchas visibles: pide trapeador y espera la siguiente
+			pcall(function()
+				remote:FireServer("Tool", "Mop", marketTime(), root.CFrame)
+			end)
+			task.wait(2)
+			continue
+		end
+		for _, spill in ipairs(spills) do
+			if not S.AutoMarket or not gui.Parent then break end
+			local target = spill.part.Position
+			if (root.Position - target).Magnitude > 7 then
+				root.CFrame = CFrame.lookAt(target + Vector3.new(0, 3, 4), target)
+				task.wait(0.3)
+			end
+			pcall(function()
+				remote:FireServer("Tool", "Carry", marketTime(), nil)
+				remote:FireServer("Tool", "Mop", marketTime(), root.CFrame)
+			end)
+			if spill.id then
+				for _, mask in ipairs(masks) do
+					if not S.AutoMarket then break end
+					pcall(function() remote:FireServer("Scrub", spill.id, mask) end)
+					task.wait(0.12)
+				end
+			end
+			task.wait(0.4)
+		end
+	end
+end)
+addButton(pageMarket, "Volcar objetos del mercado al registro", function()
+	local folder = workspace:FindFirstChild("MarketJob")
+	table.insert(spyLog, { line = "MARCA  volcado de objetos de Workspace.MarketJob", count = 1 })
+	if not folder then
+		table.insert(spyLog, { line = "Workspace.MarketJob no existe en este servidor", count = 1 })
+	else
+		local n = 0
+		for _, obj in ipairs(folder:GetDescendants()) do
+			n += 1
+			if n > 250 then break end
+			local attrs = {}
+			for k, v in pairs(obj:GetAttributes()) do
+				table.insert(attrs, k .. "=" .. tostring(v))
+			end
+			table.insert(spyLog, {
+				line = obj:GetFullName() .. " [" .. obj.ClassName .. "]"
+					.. (#attrs > 0 and (" attrs: " .. table.concat(attrs, ", ")) or ""),
+				count = 1,
+			})
+		end
+	end
+	setStatus("Objetos del mercado en el registro: expórtalo desde Espía de remotos.",
+		Color3.fromRGB(130, 255, 170))
 end)
 
 --// Casa y más (sistemas reales vistos en el diagnóstico) -------------------
